@@ -9,9 +9,12 @@ function createExpiredOAuthCredentials(): OAuthCredentials {
   return new OAuthCredentials('client-id', 'client-secret', 'access', 'refresh', past);
 }
 
-function createStoreStub(): { store: ApiCredentialStore; save: ReturnType<typeof vi.fn> } {
+function createStoreStub(path = '/stores/default/credentials.json'): {
+  store: ApiCredentialStore;
+  save: ReturnType<typeof vi.fn>;
+} {
   const save = vi.fn();
-  return { store: { save } as unknown as ApiCredentialStore, save };
+  return { store: { path, save } as unknown as ApiCredentialStore, save };
 }
 
 describe('maybeRefreshCredentials', () => {
@@ -85,6 +88,33 @@ describe('maybeRefreshCredentials', () => {
       resolve(refreshed);
     }
     await Promise.all(calls);
+  });
+
+  it('does not share a refresh between different credential stores', async () => {
+    const expired = createExpiredOAuthCredentials();
+    const refreshedFirst = new OAuthCredentials('client-id', 'client-secret', 'first', 'refresh');
+    const refreshedSecond = new OAuthCredentials('client-id', 'client-secret', 'second', 'refresh');
+    const pending: ((credentials: ApiCredentials | null) => void)[] = [];
+    const refreshCredentials = vi.fn(
+      (_credentials: ApiCredentials): Promise<ApiCredentials | null> =>
+        new Promise((resolve) => {
+          pending.push(resolve);
+        })
+    );
+    const service = { name: 'demo', refreshCredentials } as unknown as Service;
+    const firstStore = createStoreStub('/stores/first/credentials.json');
+    const secondStore = createStoreStub('/stores/second/credentials.json');
+
+    const first = maybeRefreshCredentials(service, expired, firstStore.store, false, 'alice');
+    const second = maybeRefreshCredentials(service, expired, secondStore.store, false, 'alice');
+    expect(refreshCredentials).toHaveBeenCalledTimes(2);
+
+    pending[0]!(refreshedFirst);
+    pending[1]!(refreshedSecond);
+    expect(await first).toBe(refreshedFirst);
+    expect(await second).toBe(refreshedSecond);
+    expect(firstStore.save).toHaveBeenCalledExactlyOnceWith('demo', refreshedFirst, 'alice');
+    expect(secondStore.save).toHaveBeenCalledExactlyOnceWith('demo', refreshedSecond, 'alice');
   });
 
   it('returns the original credentials to every waiter when the shared refresh fails', async () => {

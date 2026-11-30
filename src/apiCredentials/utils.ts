@@ -7,7 +7,8 @@ import type { ApiCredentialStore } from './store.js';
 import type { Service } from '../services/core/base.js';
 
 /**
- * Refreshes currently in flight, keyed by service and account. A long-running
+ * Refreshes currently in flight, keyed by credential store, service and
+ * account. A long-running
  * process such as the gateway can receive many requests for the same expired
  * credentials at once; without this, each of them would call the service's
  * refresh endpoint with the same refresh token, which risks exhausting it
@@ -15,10 +16,16 @@ import type { Service } from '../services/core/base.js';
  */
 const inFlightRefreshes = new Map<string, Promise<ApiCredentials | null>>();
 
-function refreshKey(serviceName: string, account: string | undefined): string {
+function refreshKey(
+  apiCredentialStore: ApiCredentialStore,
+  serviceName: string,
+  account: string | undefined
+): string {
+  // The store path is part of the key because an embedding process can work
+  // with several stores at once, and their credentials must never be mixed.
   // An unspecified account always resolves to the service's single stored
   // account, so it is safe to treat it as its own key.
-  return `${serviceName}\u0000${account ?? ''}`;
+  return [apiCredentialStore.path, serviceName, account ?? ''].join('\u0000');
 }
 
 async function refreshAndSave(
@@ -38,7 +45,8 @@ async function refreshAndSave(
  * Try to refresh expired credentials if the service supports it.
  * Returns refreshed credentials if successful, otherwise returns the original credentials.
  *
- * Only one refresh per service and account runs at a time within the process:
+ * Only one refresh per credential store, service and account runs at a time
+ * within the process:
  * concurrent callers wait for the refresh already in flight and share its
  * result instead of issuing their own refresh request.
  *
@@ -56,7 +64,7 @@ export async function maybeRefreshCredentials(
   if (disableRefresh || apiCredentials.isExpired() !== true || !service.refreshCredentials) {
     return apiCredentials;
   }
-  const key = refreshKey(service.name, account);
+  const key = refreshKey(apiCredentialStore, service.name, account);
   let refresh = inFlightRefreshes.get(key);
   if (refresh === undefined) {
     refresh = refreshAndSave(service, apiCredentials, apiCredentialStore, account).finally(() => {
