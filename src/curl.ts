@@ -5,6 +5,7 @@
 import { spawn, spawnSync, SpawnSyncReturns } from 'node:child_process';
 import { CurlParseError, parseCurlArgs } from '@imbue-ai/detent';
 import { getConfig } from './config.js';
+import { maybeConceal } from './curlArgumentConcealment.js';
 
 // Re-export detent's curl-parsing primitives so the rest of the codebase can
 // treat `./curl.js` as the single entry point for curl parsing and doesn't
@@ -28,16 +29,50 @@ export type SubprocessRunner = (args: readonly string[]) => CurlResult;
 export type DetachedSubprocessRunner = (args: readonly string[]) => void;
 
 function defaultSubprocessRunner(args: readonly string[]): CurlResult {
-  const result: SpawnSyncReturns<Buffer> = spawnSync(getConfig().curlCommand, args as string[], {
-    stdio: ['inherit', 'inherit', 'inherit'],
-  });
-  return {
-    returncode: result.status ?? 1,
-    stdout: '',
-    stderr: '',
-  };
+  const concealed = maybeConceal(args);
+  try {
+    const result: SpawnSyncReturns<Buffer> = spawnSync(
+      getConfig().curlCommand,
+      [...concealed.arguments],
+      { stdio: ['inherit', 'inherit', 'inherit', ...concealed.inheritedDescriptors] }
+    );
+    return {
+      returncode: result.status ?? 1,
+      stdout: '',
+      stderr: '',
+    };
+  } finally {
+    concealed.release();
+  }
 }
 
+/**
+ * Run curl to completion with the given text as its standard input, capturing
+ * its output (for running the CLI in-process, where there is no terminal to
+ * inherit).
+ */
+export function runCapturedSync(args: readonly string[], input: string): CurlResult {
+  const concealed = maybeConceal(args);
+  try {
+    const result = spawnSync(getConfig().curlCommand, [...concealed.arguments], {
+      input,
+      stdio: ['pipe', 'pipe', 'pipe', ...concealed.inheritedDescriptors],
+      encoding: 'utf-8',
+      maxBuffer: Infinity,
+    });
+    return {
+      returncode: result.status ?? 1,
+      stdout: result.stdout,
+      stderr: result.stderr,
+    };
+  } finally {
+    concealed.release();
+  }
+}
+
+// The arguments stay on the command line here: nobody waits for the process,
+// so nobody could clean up after it, and its only use is a request without
+// credentials.
 function defaultDetachedSubprocessRunner(args: readonly string[]): void {
   const child = spawn(getConfig().curlCommand, args as string[], {
     stdio: 'ignore',
@@ -81,20 +116,21 @@ function defaultAsyncSubprocessRunner(
   args: readonly string[],
   options?: AsyncSubprocessOptions
 ): Promise<AsyncCurlResult> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(getConfig().curlCommand, args as string[], {
-      stdio: ['pipe', 'pipe', 'pipe'],
+  const concealed = maybeConceal(args);
+  return new Promise<AsyncCurlResult>((resolve, reject) => {
+    const child = spawn(getConfig().curlCommand, [...concealed.arguments], {
+      stdio: ['pipe', 'pipe', 'pipe', ...concealed.inheritedDescriptors],
       ...(options?.timeout !== undefined ? { timeout: options.timeout * 1000 } : {}),
     });
 
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: string[] = [];
 
-    child.stdout.on('data', (chunk: Buffer) => {
+    child.stdout?.on('data', (chunk: Buffer) => {
       stdoutChunks.push(chunk);
     });
 
-    child.stderr.on('data', (chunk: Buffer) => {
+    child.stderr?.on('data', (chunk: Buffer) => {
       stderrChunks.push(chunk.toString());
     });
 
@@ -109,12 +145,10 @@ function defaultAsyncSubprocessRunner(
     });
 
     if (options?.stdin !== undefined) {
-      child.stdin.write(options.stdin);
-      child.stdin.end();
-    } else {
-      child.stdin.end();
+      child.stdin?.write(options.stdin);
     }
-  });
+    child.stdin?.end();
+  }).finally(concealed.release);
 }
 
 let detachedSubprocessRunner: DetachedSubprocessRunner = defaultDetachedSubprocessRunner;
