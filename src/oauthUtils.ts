@@ -13,6 +13,8 @@ import { LoginCancelledError, LoginFailedError } from './services/core/base.js';
 export interface OAuthTokenResponse {
   access_token: string;
   refresh_token?: string;
+  /** Lifetime of the refresh token in seconds, from the servers that report it. */
+  refresh_token_expires_in?: number;
   expires_in: number;
   token_type: string;
   /**
@@ -424,6 +426,9 @@ export async function exchangeCodeForTokens(
       'POST',
       '-H',
       'Content-Type: application/x-www-form-urlencoded',
+      // Some servers (GitHub) answer form-encoded unless asked for JSON.
+      '-H',
+      'Accept: application/json',
       '-d',
       body.toString(),
       tokenEndpoint,
@@ -498,6 +503,9 @@ export async function refreshAccessToken(
       'POST',
       '-H',
       'Content-Type: application/x-www-form-urlencoded',
+      // Some servers (GitHub) answer form-encoded unless asked for JSON.
+      '-H',
+      'Accept: application/json',
       '-d',
       body.toString(),
       tokenEndpoint,

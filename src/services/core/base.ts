@@ -13,6 +13,7 @@ import {
 import { DEFAULT_ACCOUNT } from '../../apiCredentials/account.js';
 import { runCapturedAsync } from '../../curl.js';
 import { EncryptedStorage } from '../../encryptedStorage.js';
+import { CodedError, ErrorCodes } from '../../errorMessages.js';
 import {
   generateLatchkeyAppName,
   requestCredentialsFromUser,
@@ -93,6 +94,47 @@ export class UnrecoverableLoginFailedError extends LoginFailedError {
   constructor(message: string) {
     super(message);
     this.name = 'UnrecoverableLoginFailedError';
+  }
+}
+
+/**
+ * Thrown when `auth browser --system` names a service whose login cannot run
+ * in the system browser. Deliberately not a fallback to Latchkey's own
+ * browser: a user passing `--system` may well have no other browser set up,
+ * and an application wrapping Latchkey needs to be told rather than guess.
+ *
+ * The `remedy` replaces the default advice, for a session whose login can run
+ * in the system browser under conditions the user is able to bring about.
+ */
+export class SystemBrowserLoginNotSupportedError extends CodedError {
+  constructor(serviceName: string, remedy?: string) {
+    super(
+      ErrorCodes.systemBrowserLoginNotSupported,
+      `Service '${serviceName}' does not support logging in with the system browser: ` +
+        "its login needs the browser Latchkey controls (see 'latchkey ensure-browser'). " +
+        (remedy ?? `Run 'latchkey auth browser ${serviceName}' without --system instead.`)
+    );
+    this.name = 'SystemBrowserLoginNotSupportedError';
+  }
+}
+
+/**
+ * Thrown when `auth browser --scopes` names a service whose login has no fixed
+ * list of scopes to choose from. Not a fallback to the usual login: the user
+ * asked for limited permissions and would get whatever the service hands out.
+ *
+ * The `explanation` replaces the default one, for a session where only one of
+ * its logins has no scopes to choose from.
+ */
+export class LoginScopesNotSupportedError extends CodedError {
+  constructor(serviceName: string, explanation?: string) {
+    super(
+      ErrorCodes.loginScopesNotSupported,
+      (explanation ??
+        `Service '${serviceName}' does not support choosing the scopes of its browser login.`) +
+        ` Run 'latchkey auth browser ${serviceName}' without --scopes instead.`
+    );
+    this.name = 'LoginScopesNotSupportedError';
   }
 }
 
@@ -231,7 +273,8 @@ export interface LoginOptions {
    * Open the login in the system browser (whatever the OS opens URLs with)
    * instead of the browser Latchkey drives through Playwright. Only sessions
    * that declare `supportsSystemBrowser` can honour it; callers check that
-   * first rather than letting a session silently fall back.
+   * first rather than letting a session silently fall back. A session that
+   * declares `'sometimes'` does the checking itself.
    */
   readonly systemBrowser?: boolean;
   /**
@@ -242,6 +285,9 @@ export interface LoginOptions {
    */
   readonly scopes?: readonly string[];
 }
+
+/** See {@link ServiceSession.supportsSystemBrowser}. */
+export type SystemBrowserSupport = boolean | 'sometimes';
 
 export interface LoginResult {
   readonly credentials: ApiCredentials;
@@ -466,8 +512,14 @@ export abstract class ServiceSession {
    * will do. False here and by default, since the base login watches the
    * page's responses and a session may read cookies or drive pages, none of
    * which is possible in a browser Latchkey does not control.
+   *
+   * `'sometimes'` is for a session with both kinds of login, where which one
+   * runs is only known once {@link login} sees the stored credentials. Such a
+   * session throws `SystemBrowserLoginNotSupportedError` itself when asked for
+   * the system browser in a login that cannot use it. To the outside it counts
+   * as not supporting the system browser, since nobody can rely on it.
    */
-  readonly supportsSystemBrowser: boolean = false;
+  readonly supportsSystemBrowser: SystemBrowserSupport = false;
 
   /**
    * The permission scopes {@link login} asks for when it is not told which

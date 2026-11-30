@@ -228,6 +228,7 @@ export const OAuthCredentialsSchema = z.object({
   refreshTokenExpiresAt: z.string().optional(),
   redirectUri: z.string().optional(),
   scopes: z.array(z.string()).readonly().optional(),
+  tokenExchangeParameters: z.record(z.string(), z.string()).readonly().optional(),
 });
 
 export type OAuthCredentialsData = z.infer<typeof OAuthCredentialsSchema>;
@@ -259,11 +260,18 @@ export class OAuthCredentials implements ApiCredentials {
    * does not change them, so refreshed credentials carry them over.
    */
   readonly scopes?: readonly string[];
+  /**
+   * Parameters of the service's own that a login adds when it exchanges the
+   * authorization code for tokens (e.g. GitHub's `repository_id`). Set via
+   * `latchkey auth prepare` by the services that accept any, and carried over
+   * to the credentials so that a re-login sends them again.
+   */
+  readonly tokenExchangeParameters?: Readonly<Record<string, string>>;
 
   // `redirectUri` trails the token fields, out of its natural place next to
   // the client id and secret, so that existing positional callers — including
-  // plugins built against an earlier version — keep working. `scopes` comes
-  // last for the same reason.
+  // plugins built against an earlier version — keep working. `scopes` and
+  // `tokenExchangeParameters` come last for the same reason.
   constructor(
     clientId: string,
     clientSecret: string,
@@ -272,7 +280,8 @@ export class OAuthCredentials implements ApiCredentials {
     accessTokenExpiresAt?: string,
     refreshTokenExpiresAt?: string,
     redirectUri?: string,
-    scopes?: readonly string[]
+    scopes?: readonly string[],
+    tokenExchangeParameters?: Readonly<Record<string, string>>
   ) {
     this.clientId = clientId;
     this.clientSecret = clientSecret;
@@ -282,6 +291,7 @@ export class OAuthCredentials implements ApiCredentials {
     this.refreshTokenExpiresAt = refreshTokenExpiresAt;
     this.redirectUri = redirectUri;
     this.scopes = scopes;
+    this.tokenExchangeParameters = tokenExchangeParameters;
   }
 
   /**
@@ -328,6 +338,7 @@ export class OAuthCredentials implements ApiCredentials {
       refreshTokenExpiresAt: this.refreshTokenExpiresAt,
       redirectUri: this.redirectUri,
       scopes: this.scopes,
+      tokenExchangeParameters: this.tokenExchangeParameters,
     };
     return result;
   }
@@ -342,7 +353,8 @@ export class OAuthCredentials implements ApiCredentials {
       parsed.accessTokenExpiresAt,
       parsed.refreshTokenExpiresAt,
       parsed.redirectUri,
-      parsed.scopes
+      parsed.scopes,
+      parsed.tokenExchangeParameters
     );
   }
 }

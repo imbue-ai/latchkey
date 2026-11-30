@@ -26,14 +26,18 @@ import {
   isBrowserClosedError,
   LoginCancelledError,
   type LoginOptions,
+  LoginScopesNotSupportedError,
   PrepareInputInvalidError,
   PrepareNotSupportedError,
   type ServiceSession,
+  SystemBrowserLoginNotSupportedError,
 } from './services/core/base.js';
 import { RegisteredService } from './services/core/registered.js';
 import type { Service } from './services/index.js';
 
 // Error classes
+
+export { LoginScopesNotSupportedError, SystemBrowserLoginNotSupportedError };
 
 export class UnknownServiceError extends Error {
   constructor(serviceName: string) {
@@ -52,24 +56,6 @@ export class BrowserNotConfiguredError extends Error {
 }
 
 /**
- * Thrown when `auth browser --system` names a service whose login cannot run
- * in the system browser. Deliberately not a fallback to Latchkey's own
- * browser: a user passing `--system` may well have no other browser set up,
- * and an application wrapping Latchkey needs to be told rather than guess.
- */
-export class SystemBrowserLoginNotSupportedError extends CodedError {
-  constructor(serviceName: string) {
-    super(
-      ErrorCodes.systemBrowserLoginNotSupported,
-      `Service '${serviceName}' does not support logging in with the system browser: ` +
-        "its login needs the browser Latchkey controls (see 'latchkey ensure-browser'). " +
-        `Run 'latchkey auth browser ${serviceName}' without --system instead.`
-    );
-    this.name = 'SystemBrowserLoginNotSupportedError';
-  }
-}
-
-/**
  * Thrown when `auth browser --system` runs with the ephemeral browser setting
  * on. Ephemeral means "start from a clean browser state", which Latchkey can
  * only arrange in the browser it controls; silently logging in with whatever
@@ -84,22 +70,6 @@ export class SystemBrowserCannotBeEphemeralError extends CodedError {
         'Latchkey does not control. Unset it, or log in without --system.'
     );
     this.name = 'SystemBrowserCannotBeEphemeralError';
-  }
-}
-
-/**
- * Thrown when `auth browser --scopes` names a service whose login has no fixed
- * list of scopes to choose from. Not a fallback to the usual login: the user
- * asked for limited permissions and would get whatever the service hands out.
- */
-export class LoginScopesNotSupportedError extends CodedError {
-  constructor(serviceName: string) {
-    super(
-      ErrorCodes.loginScopesNotSupported,
-      `Service '${serviceName}' does not support choosing the scopes of its browser login. ` +
-        `Run 'latchkey auth browser ${serviceName}' without --scopes instead.`
-    );
-    this.name = 'LoginScopesNotSupportedError';
   }
 }
 
@@ -372,7 +342,8 @@ function detectsLoginAccount(service: Service): boolean {
 // The session, not the service, knows how its login drives the browser: a
 // registered service's session comes from whichever login flow it was
 // registered with. Creating one is cheap, so the capability is read off a
-// fresh session.
+// fresh session. A session that only sometimes supports the system browser
+// counts as not supporting it: a caller could not rely on it.
 function supportsSystemBrowserLogin(service: Service, appNamePrefix: string): boolean {
   return service.getSession?.(appNamePrefix).supportsSystemBrowser === true;
 }
@@ -490,7 +461,9 @@ export async function authBrowser(
   if (!session) {
     throw new BrowserFlowsNotSupportedError(serviceName);
   }
-  if (loginOptions.systemBrowser === true && !session.supportsSystemBrowser) {
+  // A session that supports the system browser only sometimes finds out in
+  // login(), and refuses there.
+  if (loginOptions.systemBrowser === true && session.supportsSystemBrowser === false) {
     throw new SystemBrowserLoginNotSupportedError(serviceName);
   }
   if (loginOptions.scopes !== undefined) {
@@ -518,7 +491,16 @@ export async function authBrowser(
       );
     }
   }
-  oldCredentials ??= apiCredentialStore.getPreparation(service.name);
+  // Stored credentials of another kind than the preparation (a personal
+  // access token next to a prepared OAuth app, say) carry nothing of what the
+  // preparation holds, so they do not stand in for it.
+  const preparation = apiCredentialStore.getPreparation(service.name);
+  if (
+    oldCredentials === null ||
+    (preparation !== null && preparation.objectType !== oldCredentials.objectType)
+  ) {
+    oldCredentials = preparation;
+  }
   if (session.prepare && oldCredentials === null) {
     throw new PreparationRequiredError(serviceName);
   }
