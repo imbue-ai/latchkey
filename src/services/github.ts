@@ -454,8 +454,9 @@ export class Github extends Service {
     'A personal access token with broad permissions is created during login. ' +
     'To log in through a GitHub app or OAuth app instead (which also allows --system), prepare it first: ' +
     'latchkey auth prepare github \'{"clientId":"<id>","clientSecret":"<secret>"}\'. ' +
-    'The app has to list http://localhost/oauth2callback among its callback URLs, ' +
-    'and the tokens of a GitHub app only reach the accounts it is installed on ' +
+    'Unless the preparation also names a "redirectUri", the app has to list ' +
+    'http://localhost/oauth2callback among its callback URLs. ' +
+    'The tokens of a GitHub app only reach the accounts it is installed on ' +
     '(see GET /user/installations).';
 
   readonly credentialCheckCurlArguments = ['https://api.github.com/user'] as const;
