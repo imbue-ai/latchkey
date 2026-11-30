@@ -2860,7 +2860,9 @@ describe('CLI commands with dependency injection', () => {
       Object.defineProperty(process, 'platform', { value: 'darwin' });
       try {
         const login = vi.fn();
-        const service = createMockService({ getSession: vi.fn().mockReturnValue({ login }) });
+        const service = createMockService({
+          getSession: vi.fn().mockReturnValue({ login, supportsSystemBrowser: false }),
+        });
         const deps = createMockDependencies({ registry: new ServiceRegistry([service]) });
 
         await runCommand(['auth', 'browser', 'slack', '--system'], deps);

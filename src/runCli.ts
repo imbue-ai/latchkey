@@ -3,10 +3,10 @@
  * the executable.
  */
 
-import { spawnSync } from 'node:child_process';
 import { Command, CommanderError } from 'commander';
 import { createDefaultDependencies, createProgram, type CliDependencies } from './cliCommands.js';
 import { type LatchkeyEnvironment, configFromEnvironment, runWithConfig } from './config.js';
+import { runCapturedSync } from './curl.js';
 import { describeStartupError, runStartupTasks } from './startup.js';
 
 export interface RunCliOptions {
@@ -71,14 +71,10 @@ async function runCliWithCurrentConfig(
     const deps: CliDependencies = {
       ...defaultDependencies,
       runCurl: (curlArguments) => {
-        const result = spawnSync(defaultDependencies.config.curlCommand, [...curlArguments], {
-          input: stdin,
-          encoding: 'utf-8',
-          maxBuffer: Infinity,
-        });
+        const result = runCapturedSync(curlArguments, stdin);
         stdout.push(result.stdout);
         stderr.push(result.stderr);
-        return { returncode: result.status ?? 1, stdout: '', stderr: '' };
+        return { returncode: result.returncode, stdout: '', stderr: '' };
       },
       confirm: options.confirm ?? (() => Promise.resolve(false)),
       readStdin: () => Promise.resolve(stdin),
