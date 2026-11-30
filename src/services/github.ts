@@ -72,7 +72,8 @@ const GITHUB_TOKEN_ENDPOINT = 'https://github.com/login/oauth/access_token';
  * whose user access tokens a login is to obtain, instead of creating a
  * personal access token. The secret is needed even with PKCE, GitHub insists on it. A redirect
  * URI is only for an app that does not list the loopback callback
- * (`http://localhost/oauth2callback`) among its callback URLs. `.strict()`
+ * (`http://localhost/oauth2callback`) among its callback URLs. A repository
+ * id restricts the tokens of a GitHub app to that one repository. `.strict()`
  * rejects unknown keys so typos are reported instead of silently ignored.
  */
 export const GithubAppPrepareInputSchema = z
@@ -80,6 +81,7 @@ export const GithubAppPrepareInputSchema = z
     clientId: z.string().min(1),
     clientSecret: z.string().min(1),
     redirectUri: RedirectUriOverrideSchema.optional(),
+    repositoryId: z.number().int().positive().optional(),
   })
   .strict();
 
@@ -301,7 +303,8 @@ class GithubServiceSession extends BrowserFollowupServiceSession {
           app.clientSecret,
           redirectUri,
           codeVerifier,
-          undefined,
+          // GitHub's own `repository_id`, when one was prepared.
+          app.tokenExchangeParameters,
           { refreshTokenRequired: false }
         );
 
@@ -321,7 +324,8 @@ class GithubServiceSession extends BrowserFollowupServiceSession {
           expiryFromSecondsFromNow(tokens.refresh_token_expires_in),
           // Carried over so that a re-login reuses the prepared redirect URI.
           redirectUriOverride,
-          grantedScopes
+          grantedScopes,
+          app.tokenExchangeParameters
         );
         const account = (await this.service.getAccount?.(credentials)) ?? DEFAULT_ACCOUNT;
         return { credentials, account };
@@ -456,6 +460,7 @@ export class Github extends Service {
     'latchkey auth prepare github \'{"clientId":"<id>","clientSecret":"<secret>"}\'. ' +
     'Unless the preparation also names a "redirectUri", the app has to list ' +
     'http://localhost/oauth2callback among its callback URLs. ' +
+    'A "repositoryId" in the preparation restricts the tokens of a GitHub app to that repository. ' +
     'The tokens of a GitHub app only reach the accounts it is installed on ' +
     '(see GET /user/installations).';
 
@@ -481,8 +486,18 @@ export class Github extends Service {
       this.name,
       GithubAppPrepareInputSchema,
       parsedJson,
-      ({ clientId, clientSecret, redirectUri }) =>
-        OAuthCredentials.prepared(clientId, clientSecret, redirectUri)
+      ({ clientId, clientSecret, redirectUri, repositoryId }) =>
+        new OAuthCredentials(
+          clientId,
+          clientSecret,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          redirectUri,
+          undefined,
+          repositoryId === undefined ? undefined : { repository_id: repositoryId.toString() }
+        )
     );
   }
 
@@ -516,7 +531,9 @@ export class Github extends Service {
       expiryFromSecondsFromNow(tokens.expires_in),
       expiryFromSecondsFromNow(tokens.refresh_token_expires_in) ??
         apiCredentials.refreshTokenExpiresAt,
-      apiCredentials.redirectUri
+      apiCredentials.redirectUri,
+      undefined,
+      apiCredentials.tokenExchangeParameters
     );
   }
 

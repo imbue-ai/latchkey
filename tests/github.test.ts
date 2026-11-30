@@ -123,8 +123,20 @@ describe('Github.prepareFromJson', () => {
     );
   });
 
+  it('keeps a repository id for the code exchange', () => {
+    const prepared = GITHUB.prepareFromJson({
+      clientId: 'Iv1.abc',
+      clientSecret: 'secret',
+      repositoryId: 1296269,
+    }) as OAuthCredentials;
+
+    expect(prepared.tokenExchangeParameters).toEqual({ repository_id: '1296269' });
+    expect(OAuthCredentials.fromJSON(prepared.toJSON())).toEqual(prepared);
+  });
+
   it.each([
     ['a missing secret', { clientId: 'Iv1.abc' }],
+    ['a repository name', { clientId: 'Iv1.abc', clientSecret: 'secret', repositoryId: 'a/b' }],
     ['an unknown key', { clientId: 'Iv1.abc', clientSecret: 'secret', appSlug: 'my-app' }],
   ])('rejects %s', (_name, input) => {
     expect(() => GITHUB.prepareFromJson(input)).toThrow(PrepareInputInvalidError);
@@ -298,6 +310,32 @@ describe('GitHub login', () => {
     expect((result.credentials as OAuthCredentials).redirectUri).toBe(
       'https://example.com/callback'
     );
+  });
+
+  it('restricts the tokens to a prepared repository and keeps it for the next login', async () => {
+    const { runCapturedAsync } = stubAppLogin({ access_token: 'ghu_access' });
+    const restrictedApp = GITHUB.prepareFromJson({
+      clientId: 'Iv1.abc',
+      clientSecret: 'secret',
+      repositoryId: 1296269,
+    }) as OAuthCredentials;
+
+    const { credentials } = await login(restrictedApp, { systemBrowser: true });
+
+    expect((runCapturedAsync.mock.calls[0]?.[0] ?? []).join(' ')).toContain(
+      'repository_id=1296269'
+    );
+    expect((credentials as OAuthCredentials).tokenExchangeParameters).toEqual({
+      repository_id: '1296269',
+    });
+  });
+
+  it('sends no repository id when none was prepared', async () => {
+    const { runCapturedAsync } = stubAppLogin({ access_token: 'ghu_access' });
+
+    await login(app, { systemBrowser: true });
+
+    expect((runCapturedAsync.mock.calls[0]?.[0] ?? []).join(' ')).not.toContain('repository_id');
   });
 
   it('accepts the lasting token of an app with token expiration switched off', async () => {
