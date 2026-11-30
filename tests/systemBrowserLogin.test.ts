@@ -234,10 +234,11 @@ describe('ServiceSession.supportsSystemBrowser', () => {
     expect(service.getSession?.('Latchkey-').supportsSystemBrowser).toBe(true);
   });
 
-  it.each([
-    ['Slack', SLACK],
-    ['GitHub', GITHUB],
-  ])('is not declared by %s, whose login reads what the browser sees', (_name, service) => {
-    expect(service.getSession('Latchkey-').supportsSystemBrowser).toBe(false);
+  it('is not declared by Slack, whose login reads what the browser sees', () => {
+    expect(SLACK.getSession('Latchkey-').supportsSystemBrowser).toBe(false);
+  });
+
+  it('is declared as sometimes by GitHub, whose login is an OAuth redirect only through a prepared app', () => {
+    expect(GITHUB.getSession('Latchkey-').supportsSystemBrowser).toBe('sometimes');
   });
 });

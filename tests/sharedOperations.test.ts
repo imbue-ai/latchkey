@@ -493,6 +493,63 @@ describe('operations', () => {
         expect(login).not.toHaveBeenCalled();
       });
 
+      it('leaves the decision to a session that supports the system browser only sometimes', async () => {
+        const login = vi.fn().mockRejectedValue(new SystemBrowserLoginNotSupportedError('slack'));
+        const service = createMockService({
+          getSession: vi.fn().mockReturnValue({ login, supportsSystemBrowser: 'sometimes' }),
+        });
+        const config = createMockConfig({ directory: tempDir });
+
+        await expect(
+          authBrowser(
+            new ServiceRegistry([service]),
+            createApiCredentialStore(),
+            new EncryptedStorage(TEST_ENCRYPTION_KEY),
+            config,
+            'slack',
+            undefined,
+            { systemBrowser: true }
+          )
+        ).rejects.toThrow(SystemBrowserLoginNotSupportedError);
+        expect(login).toHaveBeenCalled();
+
+        const info = await servicesInfo(
+          new ServiceRegistry([service]),
+          createApiCredentialStore(),
+          config,
+          'slack',
+          true
+        );
+        expect(info.capabilities.systemBrowserLogin).toBe(false);
+      });
+
+      it('prefers the preparation over stored account credentials of another kind', async () => {
+        const login = vi.fn().mockResolvedValue({
+          credentials: new SlackApiCredentials('xoxc-token', 'cookie'),
+          account: '',
+        });
+        const service = createMockService({
+          getSession: vi.fn().mockReturnValue({ login, supportsSystemBrowser: true }),
+        });
+        const store = createApiCredentialStore({
+          slack: { objectType: 'authorizationBearer', token: 'old-token' },
+        });
+        const preparation = OAuthCredentials.prepared('client-id', 'client-secret');
+        store.savePreparation('slack', preparation);
+
+        await authBrowser(
+          new ServiceRegistry([service]),
+          store,
+          new EncryptedStorage(TEST_ENCRYPTION_KEY),
+          createMockConfig({ directory: tempDir }),
+          'slack',
+          '',
+          { systemBrowser: true }
+        );
+
+        expect(login.mock.calls[0]?.[2]).toEqual(preparation);
+      });
+
       it('logs in without a browser configured by ensure-browser', async () => {
         const login = vi.fn().mockResolvedValue({
           credentials: new SlackApiCredentials('xoxc-token', 'cookie'),
