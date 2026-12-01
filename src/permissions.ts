@@ -64,3 +64,44 @@ export async function checkPermission(
     throw error;
   }
 }
+
+export type CheckPermission = (
+  request: Request,
+  configPath: string,
+  doNotUseBuiltinSchemas: boolean,
+  metadata?: PermissionCheckMetadata
+) => Promise<boolean>;
+
+/**
+ * A permission check supplied by a program embedding Latchkey, used instead
+ * of the default one. Returns whether the request is allowed; a check that
+ * throws fails the request.
+ *
+ * The request is the one about to be made, before credentials are injected.
+ * A request to a gateway extension has a placeholder origin and no body
+ * instead, like in `permissions.json`.
+ *
+ * `defaultCheck` runs the check that would have applied otherwise, i.e.
+ * `permissions.json` or the one a permissions override points at. It resolves
+ * to true when there is no such file and rejects with `PermissionCheckError`
+ * when the file is broken, which denies the request unless caught.
+ */
+export type PermissionCheck = (
+  request: Request,
+  metadata: PermissionCheckMetadata,
+  defaultCheck: () => Promise<boolean>
+) => boolean | Promise<boolean>;
+
+export function withCustomPermissionCheck(
+  defaultCheck: CheckPermission,
+  customCheck: PermissionCheck | undefined
+): CheckPermission {
+  if (customCheck === undefined) {
+    return defaultCheck;
+  }
+  // Each check gets a clone so that it can read the body.
+  return async (request, configPath, doNotUseBuiltinSchemas, metadata) =>
+    customCheck(request.clone(), metadata ?? {}, () =>
+      defaultCheck(request.clone(), configPath, doNotUseBuiltinSchemas, metadata)
+    );
+}
