@@ -43,6 +43,8 @@ describe('createEmbeddedGateway', () => {
     const { createEmbeddedGateway } = await import('../src/index.js');
     gateway = await createEmbeddedGateway({
       log: (message) => logs.push(message),
+      checkPermission: async (request, _metadata, defaultCheck) =>
+        (await defaultCheck()) && new URL(request.url).pathname !== '/extensions/forbidden',
       extensions: [
         {
           name: 'hello',
@@ -116,6 +118,13 @@ describe('createEmbeddedGateway', () => {
       headers: { 'X-Latchkey-Gateway-Password': PASSWORD },
     });
     expect(unclaimed.status).toBe(404);
+  });
+
+  it('applies the given permission check', async () => {
+    const response = await fetch(`${hostUrl}${MOUNT_PATH}/extensions/forbidden`, {
+      headers: { 'X-Latchkey-Gateway-Password': PASSWORD },
+    });
+    expect(response.status).toBe(403);
   });
 
   it('does not serve the extensions directory when extensions are passed', async () => {

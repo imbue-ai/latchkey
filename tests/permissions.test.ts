@@ -3,7 +3,11 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parseCurlArgs } from '@imbue-ai/detent';
-import { checkPermission, PermissionCheckError } from '../src/permissions.js';
+import {
+  checkPermission,
+  PermissionCheckError,
+  withCustomPermissionCheck,
+} from '../src/permissions.js';
 
 function requestFromCurl(args: readonly string[]): Request {
   return parseCurlArgs(args);
@@ -227,5 +231,80 @@ describe('checkPermission', () => {
     );
 
     expect(result).toBe(false);
+  });
+});
+
+describe('withCustomPermissionCheck', () => {
+  const postRequest = (): Request =>
+    new Request('https://api.example.com/items', { method: 'POST', body: 'payload' });
+
+  it('returns the default check when there is no custom one', () => {
+    const defaultCheck = (): Promise<boolean> => Promise.resolve(true);
+
+    expect(withCustomPermissionCheck(defaultCheck, undefined)).toBe(defaultCheck);
+  });
+
+  it('lets the custom check and the default one both read the body', async () => {
+    const seen: string[] = [];
+    const check = withCustomPermissionCheck(
+      async (request, configPath) => {
+        seen.push(`${await request.text()} against ${configPath}`);
+        return true;
+      },
+      async (request, metadata, defaultCheck) => {
+        seen.push(`${await request.text()} for ${metadata.account ?? 'nobody'}`);
+        return (await defaultCheck()) && (await defaultCheck());
+      }
+    );
+
+    expect(await check(postRequest(), 'permissions.json', false, { account: 'work' })).toBe(true);
+    expect(seen).toEqual([
+      'payload for work',
+      'payload against permissions.json',
+      'payload against permissions.json',
+    ]);
+  });
+
+  it('lets the custom check overrule the default one in both directions', async () => {
+    const denying = withCustomPermissionCheck(
+      () => Promise.resolve(true),
+      async (_request, _metadata, defaultCheck) => !(await defaultCheck())
+    );
+    const allowing = withCustomPermissionCheck(
+      () => Promise.resolve(false),
+      async (_request, _metadata, defaultCheck) => !(await defaultCheck())
+    );
+
+    expect(await denying(postRequest(), 'unused', false)).toBe(false);
+    expect(await allowing(postRequest(), 'unused', false)).toBe(true);
+  });
+
+  it('does not run the default check unless asked to', async () => {
+    let consulted = false;
+    const check = withCustomPermissionCheck(
+      () => {
+        consulted = true;
+        return Promise.resolve(false);
+      },
+      () => true
+    );
+
+    expect(await check(postRequest(), 'unused', false)).toBe(true);
+    expect(consulted).toBe(false);
+  });
+
+  it('passes a failure of the default check on to the custom one', async () => {
+    const check = withCustomPermissionCheck(
+      () => Promise.reject(new PermissionCheckError('broken config')),
+      async (_request, _metadata, defaultCheck) => {
+        try {
+          return await defaultCheck();
+        } catch (error) {
+          return error instanceof PermissionCheckError;
+        }
+      }
+    );
+
+    expect(await check(postRequest(), 'unused', false)).toBe(true);
   });
 });

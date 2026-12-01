@@ -11,6 +11,7 @@ import {
 } from '../cliCommands.js';
 import { runWithConfig, configFromEnvironment, type LatchkeyEnvironment } from '../config.js';
 import { EncryptedStorage } from '../encryptedStorage.js';
+import { withCustomPermissionCheck, type PermissionCheck } from '../permissions.js';
 import { runStartupTasks } from '../startup.js';
 import type { Extension } from './extensions.js';
 import { DEFAULT_GATEWAY_MAX_BODY_SIZE } from './gatewayEndpoint.js';
@@ -40,6 +41,13 @@ export interface EmbeddedGatewayOptions {
    * `loadExtensions` on that directory to the list.
    */
   readonly extensions?: readonly Extension[];
+  /**
+   * Decides whether a request is allowed, instead of `permissions.json` (or
+   * the one a permissions override points at), which it can still consult
+   * through its `defaultCheck` argument. Applies to requests to extensions
+   * too.
+   */
+  readonly checkPermission?: PermissionCheck;
   /**
    * Where the `LATCHKEY_*` variables are taken from, instead of `process.env`
    * (and `LATCHKEY_ENV_OVERRIDES_FD`): one that is set there but not here
@@ -81,6 +89,10 @@ async function createEmbeddedGatewayWithCurrentConfig(
   const defaultDependencies = await createDefaultDependencies();
   const deps = {
     ...defaultDependencies,
+    checkPermission: withCustomPermissionCheck(
+      defaultDependencies.checkPermission,
+      options.checkPermission
+    ),
     log: options.log ?? defaultDependencies.log,
     errorLog: options.errorLog ?? defaultDependencies.errorLog,
   };

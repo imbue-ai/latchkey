@@ -7,6 +7,7 @@ import { Command, CommanderError } from 'commander';
 import { createDefaultDependencies, createProgram, type CliDependencies } from './cliCommands.js';
 import { type LatchkeyEnvironment, configFromEnvironment, runWithConfig } from './config.js';
 import { runCapturedSync } from './curl.js';
+import { withCustomPermissionCheck, type PermissionCheck } from './permissions.js';
 import { describeStartupError, runStartupTasks } from './startup.js';
 
 export interface RunCliOptions {
@@ -21,6 +22,13 @@ export interface RunCliOptions {
    * is spawned with, stays that of the process. Read once per call.
    */
   readonly env?: LatchkeyEnvironment;
+  /**
+   * Decides whether a `latchkey curl` request is allowed, instead of
+   * `permissions.json`, which it can still consult through its `defaultCheck`
+   * argument. Not consulted when `LATCHKEY_GATEWAY` delegates the command to
+   * a remote gateway, which does the checking then.
+   */
+  readonly checkPermission?: PermissionCheck;
 }
 
 export interface CliResult {
@@ -70,6 +78,10 @@ async function runCliWithCurrentConfig(
     await runStartupTasks(defaultDependencies.config);
     const deps: CliDependencies = {
       ...defaultDependencies,
+      checkPermission: withCustomPermissionCheck(
+        defaultDependencies.checkPermission,
+        options.checkPermission
+      ),
       runCurl: (curlArguments) => {
         const result = runCapturedSync(curlArguments, stdin);
         stdout.push(result.stdout);

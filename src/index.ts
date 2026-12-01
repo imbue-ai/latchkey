@@ -27,6 +27,7 @@ export {
   InvalidGatewayListenPortError,
 } from './config.js';
 
+export { PermissionCheckError } from './permissions.js';
 export { MigrationError } from './migrations.js';
 export { PluginLoadError } from './plugins.js';
 
@@ -117,3 +118,4 @@ export {
 // The command-line interface, for running commands without spawning a process
 export { runCli, type CliResult, type RunCliOptions } from './runCli.js';
 export type { LatchkeyEnvironment } from './config.js';
+export type { PermissionCheck, PermissionCheckMetadata } from './permissions.js';
