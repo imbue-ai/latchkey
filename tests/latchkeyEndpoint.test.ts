@@ -120,6 +120,22 @@ describe('LatchkeyRequestSchema', () => {
     expect(result.success).toBe(true);
   });
 
+  it('should validate auth browser with detectAccount', () => {
+    const result = LatchkeyRequestSchema.safeParse({
+      command: 'auth browser',
+      params: { serviceName: 'slack', account: 'work', detectAccount: false },
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it('should reject auth browser with a non-boolean detectAccount', () => {
+    const result = LatchkeyRequestSchema.safeParse({
+      command: 'auth browser',
+      params: { serviceName: 'slack', detectAccount: 'no' },
+    });
+    expect(result.success).toBe(false);
+  });
+
   it('should reject auth browser with a non-boolean systemBrowser', () => {
     const result = LatchkeyRequestSchema.safeParse({
       command: 'auth browser',
