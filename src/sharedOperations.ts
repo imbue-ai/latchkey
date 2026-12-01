@@ -446,6 +446,16 @@ export interface AuthBrowserResult {
   readonly account: string;
 }
 
+export interface AuthBrowserOptions extends LoginOptions {
+  /**
+   * Whether a service that can tell which account a login belongs to gets to
+   * decide where the login is stored. When false, such a service is treated
+   * like one that cannot: the given account names where the credentials go
+   * (the default account when none is given), whoever actually signed in.
+   */
+  readonly detectAccount?: boolean;
+}
+
 export async function authBrowser(
   registry: ServiceRegistry,
   apiCredentialStore: ApiCredentialStore,
@@ -453,8 +463,9 @@ export async function authBrowser(
   config: Config,
   serviceName: string,
   account?: string,
-  loginOptions: LoginOptions = {}
+  options: AuthBrowserOptions = {}
 ): Promise<AuthBrowserResult> {
+  const { detectAccount = true, ...loginOptions } = options;
   const service = lookupService(registry, serviceName);
 
   const session = service.getSession?.(config.appNamePrefix);
@@ -470,7 +481,7 @@ export async function authBrowser(
     validateLoginScopes(serviceName, session, loginOptions.scopes);
   }
 
-  const serviceDetectsLoginAccount = detectsLoginAccount(service);
+  const serviceDetectsLoginAccount = detectAccount && detectsLoginAccount(service);
 
   // Login reuses previously stored credentials only for service-level
   // artifacts (e.g. an OAuth client), which all of a service's accounts can
@@ -513,8 +524,9 @@ export async function authBrowser(
     oldCredentials ?? undefined,
     loginOptions
   );
-  // A service that detects the login account decides where the login goes. For
-  // one that does not, the account the login reported means nothing: a
+  // A service that detects the login account decides where the login goes,
+  // unless the user turned the detection off. For one that does not, the
+  // account the login reported means nothing: a
   // registered service built on a family runs the family's session, so the
   // name comes from the family's own public API host rather than from the
   // instance that was actually logged into. So the user's --account decides,

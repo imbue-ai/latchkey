@@ -184,10 +184,10 @@ automatically. If a service has more than one stored account,
 account live under a "default" account (empty string, `""`).
 
 Browser logins (`latchkey auth browser`) determine the account
-automatically. The `--account` option here merely allows users
-to specify which existing OAuth client configuration to use for
-the login (selecting one associated with an existing account) if
-needed.
+automatically (unless `--no-detect-account` is used). The `--account`
+option here merely allows users to specify which existing OAuth
+client configuration to use for the login (selecting one
+associated with an existing account) if needed.
 
 The only exceptions are services that cannot determine the
 account for the completed browser login. For those, `--account`

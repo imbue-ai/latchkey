@@ -974,6 +974,92 @@ describe('operations', () => {
       ).rejects.toThrow(AccountNotFoundError);
     });
 
+    describe('with account detection turned off', () => {
+      function createDetectingService(): { service: Service; login: ReturnType<typeof vi.fn> } {
+        const login = vi.fn().mockResolvedValue({
+          credentials: new SlackApiCredentials('fresh-token', 'fresh-cookie'),
+          account: 'detected@example.com',
+        });
+        return {
+          service: createMockService({ getSession: vi.fn().mockReturnValue({ login }) }),
+          login,
+        };
+      }
+
+      function prepareBrowserConfig(): Config {
+        const config = createMockConfig({ directory: tempDir });
+        saveBrowserConfig(config.configPath, {
+          executablePath: process.execPath,
+          source: 'system',
+          discoveredAt: new Date().toISOString(),
+        });
+        return config;
+      }
+
+      let originalPlatform: NodeJS.Platform;
+
+      beforeEach(() => {
+        originalPlatform = process.platform;
+        Object.defineProperty(process, 'platform', { value: 'darwin' });
+      });
+
+      afterEach(() => {
+        Object.defineProperty(process, 'platform', { value: originalPlatform });
+      });
+
+      it('stores the login under the named account, even one that is not stored yet', async () => {
+        const { service } = createDetectingService();
+        const store = createApiCredentialStore();
+
+        const result = await authBrowser(
+          new ServiceRegistry([service]),
+          store,
+          new EncryptedStorage(TEST_ENCRYPTION_KEY),
+          prepareBrowserConfig(),
+          'slack',
+          'work',
+          { detectAccount: false }
+        );
+
+        expect(result).toEqual({ account: 'work' });
+        expect(store.listAccounts('slack')).toEqual(['work']);
+      });
+
+      it('stores the login under the default account when none is named', async () => {
+        const { service } = createDetectingService();
+        const store = createApiCredentialStore();
+
+        const result = await authBrowser(
+          new ServiceRegistry([service]),
+          store,
+          new EncryptedStorage(TEST_ENCRYPTION_KEY),
+          prepareBrowserConfig(),
+          'slack',
+          undefined,
+          { detectAccount: false }
+        );
+
+        expect(result).toEqual({ account: '' });
+        expect(store.listAccounts('slack')).toEqual(['']);
+      });
+
+      it('does not pass the setting on to the session', async () => {
+        const { service, login } = createDetectingService();
+
+        await authBrowser(
+          new ServiceRegistry([service]),
+          createApiCredentialStore(),
+          new EncryptedStorage(TEST_ENCRYPTION_KEY),
+          prepareBrowserConfig(),
+          'slack',
+          'work',
+          { strict: true, detectAccount: false }
+        );
+
+        expect(login.mock.calls[0]?.[3]).toEqual({ strict: true });
+      });
+    });
+
     // The short version of this error ("no credentials stored for account X")
     // read as an instruction to go and create that account, which is the one
     // thing that cannot help here.

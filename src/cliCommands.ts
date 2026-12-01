@@ -959,11 +959,19 @@ export function registerCommands(program: Command, deps: CliDependencies): void 
         "Only accepts the scopes listed as 'scopes' in the capabilities shown by " +
         "'latchkey services info'; services that list none do not support this option."
     )
+    .option(
+      '--no-detect-account',
+      'Do not let the service decide which account the login is stored under. The login is ' +
+        'stored under the account given with --account instead (the default account when ' +
+        'there is none), whoever actually signs in in the browser. Makes no difference for ' +
+        "services whose 'detectsLoginAccount' capability is false in 'latchkey services info'."
+    )
     .action(
       async (
         serviceName: string,
-        options: { strict?: boolean; system?: boolean; scopes?: string }
+        options: { strict?: boolean; system?: boolean; scopes?: string; detectAccount: boolean }
       ) => {
+        const detectAccount = options.detectAccount;
         const strict = options.strict === true;
         const systemBrowser = options.system === true;
         const scopes = options.scopes === undefined ? undefined : parseScopeList(options.scopes);
@@ -976,6 +984,7 @@ export function registerCommands(program: Command, deps: CliDependencies): void 
               strict: strict ? true : undefined,
               systemBrowser: systemBrowser ? true : undefined,
               scopes,
+              detectAccount: detectAccount ? undefined : false,
             },
           })) as { account?: string } | null;
           deps.log(loginDoneMessage(result?.account));
@@ -991,7 +1000,7 @@ export function registerCommands(program: Command, deps: CliDependencies): void 
             deps.config,
             serviceName,
             getAccount(),
-            { strict, systemBrowser, scopes }
+            { strict, systemBrowser, scopes, detectAccount }
           );
           deps.log(loginDoneMessage(account));
         } catch (error) {

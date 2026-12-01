@@ -99,6 +99,7 @@ const AuthBrowserRequestSchema = z.object({
     strict: z.boolean().optional(),
     systemBrowser: z.boolean().optional(),
     scopes: z.array(z.string()).readonly().optional(),
+    detectAccount: z.boolean().optional(),
   }),
 });
 
@@ -292,6 +293,7 @@ async function dispatch(
           strict: parsed.params.strict ?? false,
           systemBrowser: parsed.params.systemBrowser ?? false,
           scopes: parsed.params.scopes,
+          detectAccount: parsed.params.detectAccount ?? true,
         }
       );
 

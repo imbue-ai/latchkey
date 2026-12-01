@@ -2805,6 +2805,34 @@ describe('CLI commands with dependency injection', () => {
       }
     });
 
+    it('--no-detect-account stores the login under the account given with --account', async () => {
+      const originalPlatform = process.platform;
+      Object.defineProperty(process, 'platform', { value: 'darwin' });
+      try {
+        const login = vi.fn().mockResolvedValue({
+          credentials: new SlackApiCredentials('xoxc-token', 'cookie'),
+          account: 'user@example.com',
+        });
+        const service = createMockService({ getSession: vi.fn().mockReturnValue({ login }) });
+        const deps = createMockDependencies({ registry: new ServiceRegistry([service]) });
+        saveBrowserConfig(deps.config.configPath, {
+          executablePath: process.execPath,
+          source: 'system',
+          discoveredAt: new Date().toISOString(),
+        });
+
+        await runCommand(
+          ['--account', 'work', 'auth', 'browser', 'slack', '--no-detect-account'],
+          deps
+        );
+
+        expect(exitCode).toBeNull();
+        expect(logs).toContain("Done. Stored credentials for account 'work'.");
+      } finally {
+        Object.defineProperty(process, 'platform', { value: originalPlatform });
+      }
+    });
+
     it('--system logs in with the system browser and needs no configured browser', async () => {
       const originalPlatform = process.platform;
       Object.defineProperty(process, 'platform', { value: 'darwin' });
@@ -4218,6 +4246,26 @@ describe('CLI commands with dependency injection', () => {
       expect(JSON.parse(init.body as string) as unknown).toEqual({
         command: 'auth browser',
         params: { serviceName: 'slack', strict: true },
+      });
+    });
+
+    it('forwards `auth browser --no-detect-account` to the gateway', async () => {
+      const fetchMock = makeFetchMock(
+        new Response(JSON.stringify({ result: { account: 'work' } }), { status: 200 })
+      );
+      const deps = createMockDependencies({
+        config: createMockConfig({ gatewayUrl: GATEWAY_URL }),
+      });
+
+      await runCommand(
+        ['--account', 'work', 'auth', 'browser', 'slack', '--no-detect-account'],
+        deps
+      );
+
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(JSON.parse(init.body as string) as unknown).toEqual({
+        command: 'auth browser',
+        params: { serviceName: 'slack', account: 'work', detectAccount: false },
       });
     });
 
