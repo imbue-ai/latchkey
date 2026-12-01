@@ -278,6 +278,7 @@ describe('GitHub login', () => {
     );
     expect(authorizeUrl.searchParams.get('state')).toBe(CALLBACK_STATE);
     expect(authorizeUrl.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(authorizeUrl.searchParams.get('prompt')).toBe('select_account');
     expect(authorizeUrl.searchParams.get('scope')).toContain('repo');
 
     const tokenRequest = runCapturedAsync.mock.calls[0]?.[0] ?? [];

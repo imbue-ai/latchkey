@@ -290,6 +290,9 @@ class GithubServiceSession extends BrowserFollowupServiceSession {
         authorizeUrl.searchParams.set('state', state);
         authorizeUrl.searchParams.set('code_challenge', generateCodeChallenge(codeVerifier));
         authorizeUrl.searchParams.set('code_challenge_method', 'S256');
+        // Offer the account picker even when an account is already signed in,
+        // so that a different one can be chosen.
+        authorizeUrl.searchParams.set('prompt', 'select_account');
 
         await browser.open(authorizeUrl.toString());
         const code = await codePromise;
