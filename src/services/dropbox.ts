@@ -6,7 +6,6 @@ import type { Response, BrowserContext, Page } from 'playwright';
 import { ApiCredentials, OAuthCredentials } from '../apiCredentials/base.js';
 import { typeLikeHuman } from '../playwrightUtils.js';
 import {
-  buildAuthorizationState,
   buildLoopbackRedirectUri,
   exchangeCodeForTokens,
   generateCodeChallenge,
@@ -361,10 +360,14 @@ class DropboxServiceSession extends BrowserFollowupServiceSession {
     page.context().on('close', closeHandler);
 
     try {
-      const { port, codePromise } = await startOAuthCallbackServer(abortController.signal);
+      const { port, codePromise, state } = await startOAuthCallbackServer(
+        abortController.signal,
+        undefined,
+        { validateState: true }
+      );
       // A prepared redirect URI wins over the loopback one; the page it serves
-      // forwards the authorization result to the loopback callback, whose
-      // port it reads out of the `state` parameter below.
+      // forwards the authorization result (state included) to the loopback
+      // callback, whose port it reads out of the `state` parameter below.
       const redirectUriOverride = readRedirectUriOverride(oldCredentials);
       const redirectUri = redirectUriOverride ?? buildLoopbackRedirectUri(port);
 
@@ -384,7 +387,7 @@ class DropboxServiceSession extends BrowserFollowupServiceSession {
       // Carry the loopback port in `state` so a prepared redirect-URI page can
       // forward the result to the callback it could not have known in advance.
       // Sent for loopback logins too, so both paths look alike.
-      authorizeUrl.searchParams.set('state', buildAuthorizationState(port));
+      authorizeUrl.searchParams.set('state', state);
 
       // The page stays hidden behind the spinner tab: the consent screens are
       // clicked through on the user's behalf below.

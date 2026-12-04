@@ -20,7 +20,6 @@ import {
 import { runCapturedAsync } from '../../curl.js';
 import type { EncryptedStorage } from '../../encryptedStorage.js';
 import {
-  buildAuthorizationState,
   buildLoopbackRedirectUri,
   exchangeCodeForTokens,
   generateCodeChallenge,
@@ -107,7 +106,7 @@ export function baseApiUrlOfMcpEndpoint(mcpEndpoint: string): string {
 
 // `buildAuthorizationState` lives in `oauthUtils.ts` so non-MCP OAuth services
 // (e.g. Dropbox) can share the same loopback-port-in-state bounce contract.
-// Re-exported here for existing callers; imported above for internal use.
+// Re-exported here for existing callers.
 export { buildAuthorizationState } from '../../oauthUtils.js';
 
 /**
@@ -518,13 +517,16 @@ export class RemoteMcpSession extends ServiceSession {
     const { mcpEndpoint, oauth, scopes, issuesRefreshTokens } = this.connection;
 
     return withOAuthLoginBrowser(encryptedStorage, launchOptions, loginOptions, async (browser) => {
-      const { port, codePromise } = await startOAuthCallbackServer(browser.closeSignal);
+      const { port, codePromise, state } = await startOAuthCallbackServer(
+        browser.closeSignal,
+        undefined,
+        { validateState: true }
+      );
       // A prepared redirect URI wins over the loopback one; the page it
-      // serves forwards the authorization result to the loopback callback,
-      // whose port it reads out of the state below.
+      // serves forwards the authorization result (state included) to the
+      // loopback callback, whose port it reads out of the state.
       const redirectUriOverride = readRedirectUriOverride(oldCredentials);
       const redirectUri = redirectUriOverride ?? buildLoopbackRedirectUri(port);
-      const state = buildAuthorizationState(port);
 
       const client = await this.resolveClient(oldCredentials, redirectUri);
       const clientId = client.client_id;

@@ -218,10 +218,14 @@ class FastmailSession extends ServiceSession {
   ): Promise<LoginResult> {
     return withOAuthLoginBrowser(encryptedStorage, launchOptions, loginOptions, async (browser) => {
       // 1. Start OAuth callback server
-      const { port, codePromise } = await startOAuthCallbackServer(browser.closeSignal);
+      const { port, codePromise, state } = await startOAuthCallbackServer(
+        browser.closeSignal,
+        undefined,
+        { validateState: true }
+      );
       // A prepared redirect URI wins over the loopback one; the page it
-      // serves has to forward the authorization result to the loopback
-      // callback.
+      // serves has to forward the authorization result (state included) to
+      // the loopback callback, whose port it reads out of the state.
       const redirectUriOverride = readRedirectUriOverride(oldCredentials);
       const redirectUri = redirectUriOverride ?? buildLoopbackRedirectUri(port);
 
@@ -254,6 +258,7 @@ class FastmailSession extends ServiceSession {
       authUrl.searchParams.set('resource', JMAP_RESOURCE);
       authUrl.searchParams.set('code_challenge', codeChallenge);
       authUrl.searchParams.set('code_challenge_method', 'S256');
+      authUrl.searchParams.set('state', state);
 
       await browser.open(authUrl.toString());
 

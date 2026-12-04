@@ -245,6 +245,7 @@ describe('McpLoginFlow', () => {
     const redirectUri = 'https://example.com/oauth-callback';
     const service = registerService(new McpLoginFlow(PARAMS_WITHOUT_REGISTRATION));
     let authorizationUrl: URL | undefined;
+    let forgedCallbackStatuses: readonly number[] = [];
     // Stands in for the user approving and the prepared redirect page
     // forwarding the code to the loopback port named in the state.
     vi.spyOn(systemBrowser, 'openInSystemBrowser').mockImplementation(async (url) => {
@@ -253,11 +254,19 @@ describe('McpLoginFlow', () => {
       const port = state.split('.').pop()!;
       // The callback server listens on whichever address family `localhost`
       // resolves to first; a browser tries both, and so does this.
-      await Promise.any(
-        ['127.0.0.1', '[::1]'].map((host) =>
-          fetch(`http://${host}:${port}/oauth2callback?code=code-1&state=${state}`)
-        )
-      );
+      const requestCallback = (query: string) =>
+        Promise.any(
+          ['127.0.0.1', '[::1]'].map((host) =>
+            fetch(`http://${host}:${port}/oauth2callback?${query}`)
+          )
+        );
+      // Anything on the machine can reach the loopback callback; without the
+      // state it is refused and the login keeps waiting for the real one.
+      forgedCallbackStatuses = [
+        (await requestCallback('code=forged')).status,
+        (await requestCallback('code=forged&state=wrong')).status,
+      ];
+      await requestCallback(`code=code-1&state=${state}`);
     });
     const requestedUrls: string[] = [];
     let tokenRequestBody = new URLSearchParams();
@@ -277,6 +286,8 @@ describe('McpLoginFlow', () => {
 
     expect(authorizationUrl?.searchParams.get('client_id')).toBe(clientId);
     expect(authorizationUrl?.searchParams.get('redirect_uri')).toBe(redirectUri);
+    expect(forgedCallbackStatuses).toEqual([400, 400]);
+    expect(tokenRequestBody.get('code')).toBe('code-1');
     expect(requestedUrls).toEqual([PARAMS.tokenEndpoint]);
     expect(tokenRequestBody.get('client_id')).toBe(clientId);
     expect(tokenRequestBody.get('redirect_uri')).toBe(redirectUri);
