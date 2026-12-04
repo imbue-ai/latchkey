@@ -454,6 +454,13 @@ export interface AuthBrowserOptions extends LoginOptions {
    * (the default account when none is given), whoever actually signed in.
    */
   readonly detectAccount?: boolean;
+  /**
+   * JSON-encoded preparation (in the format `latchkey auth prepare` accepts)
+   * to log in with instead of whatever the stored preparation or the stored
+   * credentials of the account would have provided. It applies to this login
+   * only and is not stored as the service's preparation.
+   */
+  readonly withPreparation?: string;
 }
 
 export async function authBrowser(
@@ -465,8 +472,10 @@ export async function authBrowser(
   account?: string,
   options: AuthBrowserOptions = {}
 ): Promise<AuthBrowserResult> {
-  const { detectAccount = true, ...loginOptions } = options;
+  const { detectAccount = true, withPreparation, ...loginOptions } = options;
   const service = lookupService(registry, serviceName);
+  const givenPreparation =
+    withPreparation === undefined ? null : buildPreparationFromJson(service, withPreparation);
 
   const session = service.getSession?.(config.appNamePrefix);
   if (!session) {
@@ -506,7 +515,9 @@ export async function authBrowser(
   // access token next to a prepared OAuth app, say) carry nothing of what the
   // preparation holds, so they do not stand in for it.
   const preparation = apiCredentialStore.getPreparation(service.name);
-  if (
+  if (givenPreparation !== null) {
+    oldCredentials = givenPreparation;
+  } else if (
     oldCredentials === null ||
     (preparation !== null && preparation.objectType !== oldCredentials.objectType)
   ) {
@@ -582,6 +593,33 @@ export interface PrepareServiceResult {
 }
 
 /**
+ * Build a preparation from a JSON payload in the service's prepare format.
+ * Throws if the JSON is malformed, fails the service's schema, or the service
+ * does not support prepare.
+ */
+function buildPreparationFromJson(service: Service, json: string): ApiCredentials {
+  // Services opt in to prepare by implementing prepareFromJson; absence is the
+  // default "not supported" state.
+  if (service.prepareFromJson === undefined) {
+    throw new PrepareNotSupportedError(service.name);
+  }
+
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(json);
+  } catch (error: unknown) {
+    throw new PrepareInputInvalidError(
+      service.name,
+      `not valid JSON: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+
+  // prepareFromJson validates against the service's schema and throws
+  // PrepareInputInvalidError on any mismatch.
+  return service.prepareFromJson(parsedJson);
+}
+
+/**
  * Store a service's preparation from a validated JSON payload
  * (`latchkey auth prepare <service> <json>`), overwriting any previous
  * preparation. The whole operation is rejected — and nothing is stored — if
@@ -595,27 +633,7 @@ export function prepareService(
   json: string
 ): PrepareServiceResult {
   const service = lookupService(registry, serviceName);
-
-  // Services opt in to prepare by implementing prepareFromJson; absence is the
-  // default "not supported" state.
-  if (service.prepareFromJson === undefined) {
-    throw new PrepareNotSupportedError(serviceName);
-  }
-
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(json);
-  } catch (error: unknown) {
-    throw new PrepareInputInvalidError(
-      serviceName,
-      `not valid JSON: ${error instanceof Error ? error.message : String(error)}`
-    );
-  }
-
-  // prepareFromJson validates against the service's schema and throws
-  // PrepareInputInvalidError on any mismatch, so a store only happens once the
-  // input is fully valid.
-  const credentials = service.prepareFromJson(parsedJson);
+  const credentials = buildPreparationFromJson(service, json);
   apiCredentialStore.savePreparation(service.name, credentials);
   return { serviceName: service.name, credentialType: credentials.objectType };
 }

@@ -966,11 +966,24 @@ export function registerCommands(program: Command, deps: CliDependencies): void 
         'there is none), whoever actually signs in in the browser. Makes no difference for ' +
         "services whose 'detectsLoginAccount' capability is false in 'latchkey services info'."
     )
+    .option(
+      '--with-preparation <json>',
+      "Log in with the given preparation (JSON in the format 'latchkey auth prepare' accepts) " +
+        'instead of the stored preparation. Applies to this login only: the stored preparation ' +
+        'is left as it is.'
+    )
     .action(
       async (
         serviceName: string,
-        options: { strict?: boolean; system?: boolean; scopes?: string; detectAccount: boolean }
+        options: {
+          strict?: boolean;
+          system?: boolean;
+          scopes?: string;
+          detectAccount: boolean;
+          withPreparation?: string;
+        }
       ) => {
+        const withPreparation = options.withPreparation;
         const detectAccount = options.detectAccount;
         const strict = options.strict === true;
         const systemBrowser = options.system === true;
@@ -985,6 +998,7 @@ export function registerCommands(program: Command, deps: CliDependencies): void 
               systemBrowser: systemBrowser ? true : undefined,
               scopes,
               detectAccount: detectAccount ? undefined : false,
+              withPreparation,
             },
           })) as { account?: string } | null;
           deps.log(loginDoneMessage(result?.account));
@@ -1000,7 +1014,7 @@ export function registerCommands(program: Command, deps: CliDependencies): void 
             deps.config,
             serviceName,
             getAccount(),
-            { strict, systemBrowser, scopes, detectAccount }
+            { strict, systemBrowser, scopes, detectAccount, withPreparation }
           );
           deps.log(loginDoneMessage(account));
         } catch (error) {
@@ -1016,7 +1030,11 @@ export function registerCommands(program: Command, deps: CliDependencies): void 
             deps.errorLog(error.message);
             deps.exit(1);
           }
-          if (error instanceof PreparationRequiredError) {
+          if (
+            error instanceof PreparationRequiredError ||
+            error instanceof PrepareNotSupportedError ||
+            error instanceof PrepareInputInvalidError
+          ) {
             deps.errorLog(`Error: ${error.message}`);
             deps.exit(1);
           }

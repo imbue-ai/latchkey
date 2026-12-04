@@ -1301,6 +1301,127 @@ describe('operations', () => {
         expect(reusedCredentials.accessToken).toBe('old-access-token');
       });
 
+      it('uses the given preparation in place of the stored one and the account credentials', async () => {
+        const login = vi.fn().mockResolvedValue({
+          credentials: new OAuthCredentials('given-client', 'given-secret', 'new-access-token'),
+          account: '',
+        });
+        const prepareFromJson = vi
+          .fn()
+          .mockReturnValue(OAuthCredentials.prepared('given-client', 'given-secret'));
+        const service = createMockService({
+          getAccount: undefined,
+          getSession: vi.fn().mockReturnValue({ prepare: vi.fn(), login }),
+          prepareFromJson,
+        });
+        const registry = new ServiceRegistry([service]);
+        const store = createApiCredentialStore();
+        store.savePreparation('slack', new OAuthCredentials('prepared-client', 'prepared-secret'));
+        store.save(
+          'slack',
+          new OAuthCredentials('work-client', 'work-secret', 'old-access-token'),
+          'work'
+        );
+        const encryptedStorage = new EncryptedStorage(TEST_ENCRYPTION_KEY);
+
+        await authBrowser(
+          registry,
+          store,
+          encryptedStorage,
+          prepareBrowserConfig(),
+          'slack',
+          'work',
+          { withPreparation: '{"clientId":"given-client","clientSecret":"given-secret"}' }
+        );
+
+        expect(prepareFromJson).toHaveBeenCalledWith({
+          clientId: 'given-client',
+          clientSecret: 'given-secret',
+        });
+        const usedCredentials = login.mock.calls[0]?.[2] as OAuthCredentials;
+        expect(usedCredentials.clientId).toBe('given-client');
+        expect(usedCredentials.accessToken).toBeUndefined();
+        // The given preparation applies to this login only.
+        expect((store.getPreparation('slack') as OAuthCredentials).clientId).toBe(
+          'prepared-client'
+        );
+      });
+
+      it('lets the given preparation stand in for a missing stored one', async () => {
+        const login = vi.fn().mockResolvedValue({
+          credentials: new OAuthCredentials('given-client', 'given-secret', 'new-access-token'),
+          account: '',
+        });
+        const service = createMockService({
+          getAccount: undefined,
+          getSession: vi.fn().mockReturnValue({ prepare: vi.fn(), login }),
+          prepareFromJson: vi
+            .fn()
+            .mockReturnValue(OAuthCredentials.prepared('given-client', 'given-secret')),
+        });
+        const registry = new ServiceRegistry([service]);
+        const store = createApiCredentialStore();
+        const encryptedStorage = new EncryptedStorage(TEST_ENCRYPTION_KEY);
+
+        await authBrowser(
+          registry,
+          store,
+          encryptedStorage,
+          prepareBrowserConfig(),
+          'slack',
+          undefined,
+          { withPreparation: '{"clientId":"given-client","clientSecret":"given-secret"}' }
+        );
+
+        expect((login.mock.calls[0]?.[2] as OAuthCredentials).clientId).toBe('given-client');
+        expect(store.getPreparation('slack')).toBeNull();
+      });
+
+      it('rejects a given preparation that is not valid JSON before logging in', async () => {
+        const login = vi.fn();
+        const service = createMockService({
+          getAccount: undefined,
+          getSession: vi.fn().mockReturnValue({ prepare: vi.fn(), login }),
+          prepareFromJson: vi.fn(),
+        });
+        const registry = new ServiceRegistry([service]);
+        const encryptedStorage = new EncryptedStorage(TEST_ENCRYPTION_KEY);
+
+        await expect(
+          authBrowser(
+            registry,
+            createApiCredentialStore(),
+            encryptedStorage,
+            prepareBrowserConfig(),
+            'slack',
+            undefined,
+            { withPreparation: '{not json' }
+          )
+        ).rejects.toThrow(PrepareInputInvalidError);
+        expect(login).not.toHaveBeenCalled();
+      });
+
+      it('rejects a given preparation for a service that does not support prepare', async () => {
+        const service = createMockService({
+          getAccount: undefined,
+          getSession: vi.fn().mockReturnValue({ login: vi.fn() }),
+        });
+        const registry = new ServiceRegistry([service]);
+        const encryptedStorage = new EncryptedStorage(TEST_ENCRYPTION_KEY);
+
+        await expect(
+          authBrowser(
+            registry,
+            createApiCredentialStore(),
+            encryptedStorage,
+            prepareBrowserConfig(),
+            'slack',
+            undefined,
+            { withPreparation: '{}' }
+          )
+        ).rejects.toThrow(PrepareNotSupportedError);
+      });
+
       it('still requires a preparation when the service has none', async () => {
         const service = createMockService({
           getAccount: undefined,
