@@ -497,8 +497,10 @@ export async function authBrowser(
   // share. By default the service's preparation (created by `auth prepare` or
   // `auth browser-prepare`) is used; with an explicit account, that account's
   // stored credentials carry the client instead.
-  let oldCredentials: ApiCredentials | null = null;
-  if (account !== undefined) {
+  // A given preparation replaces all of that, so the account's stored
+  // credentials are not even looked up then.
+  let oldCredentials: ApiCredentials | null = givenPreparation;
+  if (account !== undefined && givenPreparation === null) {
     oldCredentials = apiCredentialStore.get(service.name, account);
     // When the user names the account, naming one that does not exist yet is
     // how a second account is created, so the client falls back to the
@@ -515,11 +517,10 @@ export async function authBrowser(
   // access token next to a prepared OAuth app, say) carry nothing of what the
   // preparation holds, so they do not stand in for it.
   const preparation = apiCredentialStore.getPreparation(service.name);
-  if (givenPreparation !== null) {
-    oldCredentials = givenPreparation;
-  } else if (
-    oldCredentials === null ||
-    (preparation !== null && preparation.objectType !== oldCredentials.objectType)
+  if (
+    givenPreparation === null &&
+    (oldCredentials === null ||
+      (preparation !== null && preparation.objectType !== oldCredentials.objectType))
   ) {
     oldCredentials = preparation;
   }
