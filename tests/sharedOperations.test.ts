@@ -1766,12 +1766,13 @@ describe('operations', () => {
           clientId: 'cid',
           clientSecret: 'csecret',
           redirectUri: 'https://example.com/oauth-callback/',
+          statePayload: 'payload',
         })
       );
 
-      expect((store.getPreparation('google-gmail') as OAuthCredentials).redirectUri).toBe(
-        'https://example.com/oauth-callback/'
-      );
+      const preparation = store.getPreparation('google-gmail') as OAuthCredentials;
+      expect(preparation.redirectUri).toBe('https://example.com/oauth-callback/');
+      expect(preparation.statePayload).toBe('payload');
     });
 
     it('stores a prepared redirect URI for notion-mcp', () => {

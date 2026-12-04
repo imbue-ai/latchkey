@@ -40,6 +40,7 @@ import {
   buildFollowupSpinnerDetails,
   FollowupWork,
   RedirectUriOverrideSchema,
+  StatePayloadSchema,
   buildPreparedCredentials,
   LoginFailedError,
   LoginCancelledError,
@@ -845,6 +846,7 @@ class GoogleServiceSession extends ServiceSession {
     // service creates itself is a desktop client, which Google restricts to
     // loopback redirect URIs anyway.
     const redirectUriOverride = oldCredentials.redirectUri;
+    const statePayload = oldCredentials.statePayload;
 
     return withOAuthLoginBrowser(encryptedStorage, launchOptions, loginOptions, async (browser) => {
       const { accessToken, refreshToken, accessTokenExpiresAt, refreshTokenExpiresAt, scopes } =
@@ -853,6 +855,7 @@ class GoogleServiceSession extends ServiceSession {
           clientId,
           clientSecret,
           redirectUriOverride,
+          statePayload,
           loginOptions.scopes ?? this.defaultScopes,
           loginOptions.strict ?? false
         );
@@ -865,7 +868,9 @@ class GoogleServiceSession extends ServiceSession {
         accessTokenExpiresAt,
         refreshTokenExpiresAt,
         redirectUriOverride,
-        scopes
+        scopes,
+        undefined,
+        statePayload
       );
       const account = (await this.service.getAccount?.(credentials)) ?? DEFAULT_ACCOUNT;
       return { credentials, account };
@@ -976,6 +981,7 @@ class GoogleServiceSession extends ServiceSession {
     clientId: string,
     clientSecret: string,
     redirectUriOverride: string | undefined,
+    statePayload: string | undefined,
     serviceScopes: readonly string[],
     strict: boolean
   ): Promise<{
@@ -993,7 +999,7 @@ class GoogleServiceSession extends ServiceSession {
     const { port, codePromise, state } = await startOAuthCallbackServer(
       browser.closeSignal,
       undefined,
-      { validateState: true }
+      { validateState: true, statePayload }
     );
     // A prepared redirect URI wins over the loopback one; the page it serves
     // has to forward the authorization result to the loopback callback, whose
@@ -1064,6 +1070,7 @@ export const GooglePrepareInputSchema = z
     clientId: z.string().min(1),
     clientSecret: z.string().min(1),
     redirectUri: RedirectUriOverrideSchema.optional(),
+    statePayload: StatePayloadSchema.optional(),
   })
   .strict();
 
@@ -1116,8 +1123,8 @@ export abstract class GoogleService extends Service {
       this.name,
       GooglePrepareInputSchema,
       parsedJson,
-      ({ clientId, clientSecret, redirectUri }) =>
-        OAuthCredentials.prepared(clientId, clientSecret, redirectUri)
+      ({ clientId, clientSecret, redirectUri, statePayload }) =>
+        OAuthCredentials.prepared(clientId, clientSecret, redirectUri, statePayload)
     );
   }
 
@@ -1161,7 +1168,9 @@ export abstract class GoogleService extends Service {
       accessTokenExpiresAt,
       apiCredentials.refreshTokenExpiresAt,
       apiCredentials.redirectUri,
-      apiCredentials.scopes
+      apiCredentials.scopes,
+      apiCredentials.tokenExchangeParameters,
+      apiCredentials.statePayload
     );
   }
 }

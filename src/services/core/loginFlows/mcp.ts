@@ -79,6 +79,8 @@ export class McpLoginFlow implements LoginFlow {
     'loopback one, run `latchkey auth prepare` before logging in:',
     '  $ latchkey auth prepare my-mcp \\',
     '      \'{"redirectUri": "https://example.com/oauth-callback"}\'',
+    'A "statePayload" string next to it is passed along to that page, base64url-',
+    'encoded, in the second-to-last dot-separated segment of the OAuth state.',
     '',
     'The client id can be a Client ID Metadata Document URL, for a server that',
     'supports those. The document has to list the redirect URI, so prepare both:',

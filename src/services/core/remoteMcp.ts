@@ -25,6 +25,7 @@ import {
   generateCodeChallenge,
   generateCodeVerifier,
   readRedirectUriOverride,
+  readStatePayload,
   refreshAccessToken,
   startOAuthCallbackServer,
   type OAuthTokenResponse,
@@ -520,7 +521,7 @@ export class RemoteMcpSession extends ServiceSession {
       const { port, codePromise, state } = await startOAuthCallbackServer(
         browser.closeSignal,
         undefined,
-        { validateState: true }
+        { validateState: true, statePayload: readStatePayload(oldCredentials) }
       );
       // A prepared redirect URI wins over the loopback one; the page it
       // serves forwards the authorization result (state included) to the
@@ -565,7 +566,9 @@ export class RemoteMcpSession extends ServiceSession {
         // Carried over so that a re-login reuses the prepared redirect URI
         // alongside the prepared client id.
         redirectUriOverride,
-        resolveGrantedScopes(scopes ?? [], tokens.scope)
+        resolveGrantedScopes(scopes ?? [], tokens.scope),
+        undefined,
+        readStatePayload(oldCredentials)
       );
 
       return {
@@ -662,7 +665,9 @@ export async function refreshRemoteMcpCredentials(
     accessTokenExpiresAtFrom(tokens),
     apiCredentials.refreshTokenExpiresAt,
     apiCredentials.redirectUri,
-    apiCredentials.scopes
+    apiCredentials.scopes,
+    apiCredentials.tokenExchangeParameters,
+    apiCredentials.statePayload
   );
 }
 

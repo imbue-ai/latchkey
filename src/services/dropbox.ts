@@ -11,6 +11,7 @@ import {
   generateCodeChallenge,
   generateCodeVerifier,
   readRedirectUriOverride,
+  readStatePayload,
   refreshAccessToken,
   startOAuthCallbackServer,
   resolveGrantedScopes,
@@ -363,7 +364,7 @@ class DropboxServiceSession extends BrowserFollowupServiceSession {
       const { port, codePromise, state } = await startOAuthCallbackServer(
         abortController.signal,
         undefined,
-        { validateState: true }
+        { validateState: true, statePayload: readStatePayload(oldCredentials) }
       );
       // A prepared redirect URI wins over the loopback one; the page it serves
       // forwards the authorization result (state included) to the loopback
@@ -423,7 +424,9 @@ class DropboxServiceSession extends BrowserFollowupServiceSession {
         undefined,
         // Carried over so a re-login reuses the prepared redirect URI.
         redirectUriOverride,
-        resolveGrantedScopes(scopes, tokens.scope)
+        resolveGrantedScopes(scopes, tokens.scope),
+        undefined,
+        readStatePayload(oldCredentials)
       );
     } catch (error: unknown) {
       if (error instanceof Error && isBrowserClosedError(error)) {
@@ -623,7 +626,9 @@ export class Dropbox extends Service {
       // Preserve a prepared redirect URI across refresh so the next login can
       // reuse the bounce page.
       apiCredentials.redirectUri,
-      apiCredentials.scopes
+      apiCredentials.scopes,
+      apiCredentials.tokenExchangeParameters,
+      apiCredentials.statePayload
     );
   }
 }

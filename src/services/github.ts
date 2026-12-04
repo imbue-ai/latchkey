@@ -17,6 +17,7 @@ import {
   generateCodeChallenge,
   generateCodeVerifier,
   readRedirectUriOverride,
+  readStatePayload,
   refreshAccessToken,
   startOAuthCallbackServer,
   DEFAULT_OAUTH_CALLBACK_PATH,
@@ -30,6 +31,7 @@ import {
   LoginScopesNotSupportedError,
   ScopesNotGrantedError,
   RedirectUriOverrideSchema,
+  StatePayloadSchema,
   SystemBrowserLoginNotSupportedError,
   buildPreparedCredentials,
   type LoginOptions,
@@ -81,6 +83,7 @@ export const GithubAppPrepareInputSchema = z
     clientId: z.string().min(1),
     clientSecret: z.string().min(1),
     redirectUri: RedirectUriOverrideSchema.optional(),
+    statePayload: StatePayloadSchema.optional(),
     repositoryId: z.number().int().positive().optional(),
   })
   .strict();
@@ -275,7 +278,7 @@ class GithubServiceSession extends BrowserFollowupServiceSession {
         const { port, codePromise, state } = await startOAuthCallbackServer(
           browser.closeSignal,
           DEFAULT_OAUTH_CALLBACK_PATH,
-          { validateState: true }
+          { validateState: true, statePayload: readStatePayload(app) }
         );
         // A prepared redirect URI wins over the loopback one; the page it serves
         // has to forward the authorization result to the loopback callback.
@@ -328,7 +331,8 @@ class GithubServiceSession extends BrowserFollowupServiceSession {
           // Carried over so that a re-login reuses the prepared redirect URI.
           redirectUriOverride,
           grantedScopes,
-          app.tokenExchangeParameters
+          app.tokenExchangeParameters,
+          readStatePayload(app)
         );
         const account = (await this.service.getAccount?.(credentials)) ?? DEFAULT_ACCOUNT;
         return { credentials, account };
@@ -463,6 +467,7 @@ export class Github extends Service {
     'latchkey auth prepare github \'{"clientId":"<id>","clientSecret":"<secret>"}\'. ' +
     'Unless the preparation also names a "redirectUri", the app has to list ' +
     'http://localhost/oauth2callback among its callback URLs. ' +
+    'A "statePayload" in the preparation is passed along to the redirect URI in the OAuth state. ' +
     'A "repositoryId" in the preparation restricts the tokens of a GitHub app to that repository. ' +
     'The tokens of a GitHub app only reach the accounts it is installed on ' +
     '(see GET /user/installations).';
@@ -489,7 +494,7 @@ export class Github extends Service {
       this.name,
       GithubAppPrepareInputSchema,
       parsedJson,
-      ({ clientId, clientSecret, redirectUri, repositoryId }) =>
+      ({ clientId, clientSecret, redirectUri, statePayload, repositoryId }) =>
         new OAuthCredentials(
           clientId,
           clientSecret,
@@ -499,7 +504,8 @@ export class Github extends Service {
           undefined,
           redirectUri,
           undefined,
-          repositoryId === undefined ? undefined : { repository_id: repositoryId.toString() }
+          repositoryId === undefined ? undefined : { repository_id: repositoryId.toString() },
+          statePayload
         )
     );
   }
@@ -536,7 +542,8 @@ export class Github extends Service {
         apiCredentials.refreshTokenExpiresAt,
       apiCredentials.redirectUri,
       undefined,
-      apiCredentials.tokenExchangeParameters
+      apiCredentials.tokenExchangeParameters,
+      apiCredentials.statePayload
     );
   }
 

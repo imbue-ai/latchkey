@@ -243,6 +243,7 @@ describe('McpLoginFlow', () => {
   it('logs in with a prepared Client ID Metadata Document URL instead of registering', async () => {
     const clientId = 'https://example.com/oauth-client.json';
     const redirectUri = 'https://example.com/oauth-callback';
+    const statePayload = 'https://forward.example.com/callback';
     const service = registerService(new McpLoginFlow(PARAMS_WITHOUT_REGISTRATION));
     let authorizationUrl: URL | undefined;
     let forgedCallbackStatuses: readonly number[] = [];
@@ -280,10 +281,12 @@ describe('McpLoginFlow', () => {
     const result = await service.getSession!('latchkey').login(
       new EncryptedStorage(TEST_ENCRYPTION_KEY),
       {},
-      OAuthCredentials.prepared(clientId, '', redirectUri),
+      OAuthCredentials.prepared(clientId, '', redirectUri, statePayload),
       { systemBrowser: true }
     );
 
+    const stateSegments = authorizationUrl?.searchParams.get('state')?.split('.') ?? [];
+    expect(Buffer.from(stateSegments[1] ?? '', 'base64url').toString()).toBe(statePayload);
     expect(authorizationUrl?.searchParams.get('client_id')).toBe(clientId);
     expect(authorizationUrl?.searchParams.get('redirect_uri')).toBe(redirectUri);
     expect(forgedCallbackStatuses).toEqual([400, 400]);
@@ -296,6 +299,7 @@ describe('McpLoginFlow', () => {
     expect(credentials.clientId).toBe(clientId);
     expect(credentials.accessToken).toBe('access-1');
     expect(credentials.redirectUri).toBe(redirectUri);
+    expect(credentials.statePayload).toBe(statePayload);
   });
 
   it('leaves the capturing flows without a check, a refresh, or a preparation', () => {

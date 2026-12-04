@@ -40,6 +40,7 @@ import {
   generateCodeChallenge,
   generateCodeVerifier,
   readRedirectUriOverride,
+  readStatePayload,
   refreshAccessToken,
   startOAuthCallbackServer,
 } from './oauthUtils.js';
@@ -70,6 +71,7 @@ import {
   PrepareInputInvalidError,
   PrepareNotSupportedError,
   RedirectUriOverrideSchema,
+  StatePayloadSchema,
   Service,
   ServiceSession,
   SimpleServiceSession,
@@ -119,6 +121,7 @@ export function createLatchkeySdk(latchkeyVersion: string) {
     PrepareNotSupportedError,
     PrepareInputInvalidError,
     RedirectUriOverrideSchema,
+    StatePayloadSchema,
     DynamicClientPrepareInputSchema,
 
     // Credentials
@@ -152,6 +155,7 @@ export function createLatchkeySdk(latchkeyVersion: string) {
     DEFAULT_OAUTH_CALLBACK_PATH,
     buildLoopbackRedirectUri,
     readRedirectUriOverride,
+    readStatePayload,
     exchangeCodeForTokens,
     findScopesNotGranted,
     resolveGrantedScopes,

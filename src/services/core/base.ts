@@ -187,18 +187,26 @@ export const RedirectUriOverrideSchema = z.string().refine(isHttpUrl, {
 });
 
 /**
+ * Data handed to `latchkey auth prepare` for login to pass along in the
+ * `state` parameter (see `OAuthCredentials.statePayload`).
+ */
+export const StatePayloadSchema = z.string().min(1);
+
+/**
  * JSON accepted by `latchkey auth prepare` for services that register their
  * OAuth client dynamically (RFC 7591) at login: an existing client id to reuse
  * instead of registering, the redirect URI the client is (or is to be)
  * registered with, or both. Given only a redirect URI, login still registers a
- * fresh client, but with that redirect URI rather than the loopback one. Such
- * clients are public, so no secret is accepted. `.strict()` rejects unknown
+ * fresh client, but with that redirect URI rather than the loopback one. A
+ * state payload can accompany either. Such clients are public, so no secret
+ * is accepted. `.strict()` rejects unknown
  * keys so typos are reported instead of silently ignored.
  */
 export const DynamicClientPrepareInputSchema = z
   .object({
     clientId: z.string().min(1).optional(),
     redirectUri: RedirectUriOverrideSchema.optional(),
+    statePayload: StatePayloadSchema.optional(),
   })
   .strict()
   .refine((input) => input.clientId !== undefined || input.redirectUri !== undefined, {
@@ -214,8 +222,9 @@ export type DynamicClientPrepareInput = z.infer<typeof DynamicClientPrepareInput
 export function buildDynamicClientPreparation({
   clientId,
   redirectUri,
+  statePayload,
 }: DynamicClientPrepareInput): OAuthCredentials {
-  return OAuthCredentials.prepared(clientId ?? '', '', redirectUri);
+  return OAuthCredentials.prepared(clientId ?? '', '', redirectUri, statePayload);
 }
 
 /**

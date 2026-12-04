@@ -116,10 +116,11 @@ describe('Github.prepareFromJson', () => {
       clientId: 'Iv1.abc',
       clientSecret: 'secret',
       redirectUri: 'https://example.com/callback',
+      statePayload: 'payload',
     });
 
     expect(prepared).toEqual(
-      OAuthCredentials.prepared('Iv1.abc', 'secret', 'https://example.com/callback')
+      OAuthCredentials.prepared('Iv1.abc', 'secret', 'https://example.com/callback', 'payload')
     );
   });
 
@@ -311,6 +312,22 @@ describe('GitHub login', () => {
     expect((result.credentials as OAuthCredentials).redirectUri).toBe(
       'https://example.com/callback'
     );
+  });
+
+  it('passes a prepared state payload along in the state and keeps it for the next login', async () => {
+    stubAppLogin({ access_token: 'ghu_access' });
+
+    const result = await login(
+      OAuthCredentials.prepared('Iv1.abc', 'secret', 'https://example.com/callback', 'payload'),
+      { systemBrowser: true }
+    );
+
+    // The callback server, stubbed here, is what builds the state.
+    expect(vi.mocked(oauthUtils.startOAuthCallbackServer).mock.calls[0]?.[2]).toEqual({
+      validateState: true,
+      statePayload: 'payload',
+    });
+    expect((result.credentials as OAuthCredentials).statePayload).toBe('payload');
   });
 
   it('restricts the tokens to a prepared repository and keeps it for the next login', async () => {

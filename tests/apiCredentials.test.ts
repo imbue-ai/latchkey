@@ -442,6 +442,21 @@ describe('serialization roundtrip', () => {
     );
   });
 
+  it('should keep a prepared state payload through serialize/deserialize', () => {
+    const original = OAuthCredentials.prepared(
+      'client-id',
+      '',
+      'https://example.com/oauth-callback/',
+      'https://forward.example.com/callback'
+    );
+
+    const deserialized = deserializeCredentials(serializeCredentials(original));
+
+    expect((deserialized as OAuthCredentials).statePayload).toBe(
+      'https://forward.example.com/callback'
+    );
+  });
+
   it('should leave the redirect URI unset for credentials stored without one', () => {
     const deserialized = deserializeCredentials(
       serializeCredentials(new OAuthCredentials('client-id', 'client-secret'))

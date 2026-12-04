@@ -26,6 +26,7 @@ import {
   generateCodeChallenge,
   generateCodeVerifier,
   readRedirectUriOverride,
+  readStatePayload,
   refreshAccessToken,
   startOAuthCallbackServer,
   resolveGrantedScopes,
@@ -221,7 +222,7 @@ class FastmailSession extends ServiceSession {
       const { port, codePromise, state } = await startOAuthCallbackServer(
         browser.closeSignal,
         undefined,
-        { validateState: true }
+        { validateState: true, statePayload: readStatePayload(oldCredentials) }
       );
       // A prepared redirect URI wins over the loopback one; the page it
       // serves has to forward the authorization result (state included) to
@@ -288,7 +289,9 @@ class FastmailSession extends ServiceSession {
         // Carried over so that a re-login reuses the prepared redirect URI
         // alongside the prepared client id.
         redirectUriOverride,
-        resolveGrantedScopes(requestedScopes, tokens.scope)
+        resolveGrantedScopes(requestedScopes, tokens.scope),
+        undefined,
+        readStatePayload(oldCredentials)
       );
 
       return {
@@ -408,7 +411,9 @@ export class Fastmail extends Service {
       accessTokenExpiresAt,
       apiCredentials.refreshTokenExpiresAt,
       apiCredentials.redirectUri,
-      apiCredentials.scopes
+      apiCredentials.scopes,
+      apiCredentials.tokenExchangeParameters,
+      apiCredentials.statePayload
     );
   }
 }
