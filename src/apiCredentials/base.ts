@@ -229,6 +229,7 @@ export const OAuthCredentialsSchema = z.object({
   redirectUri: z.string().optional(),
   scopes: z.array(z.string()).readonly().optional(),
   tokenExchangeParameters: z.record(z.string(), z.string()).readonly().optional(),
+  statePayload: z.string().optional(),
 });
 
 export type OAuthCredentialsData = z.infer<typeof OAuthCredentialsSchema>;
@@ -267,11 +268,20 @@ export class OAuthCredentials implements ApiCredentials {
    * to the credentials so that a re-login sends them again.
    */
   readonly tokenExchangeParameters?: Readonly<Record<string, string>>;
+  /**
+   * Data of the embedding application's own that a login passes along in the
+   * `state` parameter, for the page at {@link redirectUri} to read back — e.g.
+   * where that page is to forward the result next. Set via `latchkey auth
+   * prepare` and carried over to the credentials so that a re-login sends it
+   * again. Latchkey does not interpret it; see `buildAuthorizationState` for
+   * where in the state it ends up.
+   */
+  readonly statePayload?: string;
 
   // `redirectUri` trails the token fields, out of its natural place next to
   // the client id and secret, so that existing positional callers — including
-  // plugins built against an earlier version — keep working. `scopes` and
-  // `tokenExchangeParameters` come last for the same reason.
+  // plugins built against an earlier version — keep working. `scopes`,
+  // `tokenExchangeParameters` and `statePayload` come last for the same reason.
   constructor(
     clientId: string,
     clientSecret: string,
@@ -281,7 +291,8 @@ export class OAuthCredentials implements ApiCredentials {
     refreshTokenExpiresAt?: string,
     redirectUri?: string,
     scopes?: readonly string[],
-    tokenExchangeParameters?: Readonly<Record<string, string>>
+    tokenExchangeParameters?: Readonly<Record<string, string>>,
+    statePayload?: string
   ) {
     this.clientId = clientId;
     this.clientSecret = clientSecret;
@@ -292,13 +303,20 @@ export class OAuthCredentials implements ApiCredentials {
     this.redirectUri = redirectUri;
     this.scopes = scopes;
     this.tokenExchangeParameters = tokenExchangeParameters;
+    this.statePayload = statePayload;
   }
 
   /**
    * The token-less form a preparation is stored in: the OAuth client the next
-   * login should use, optionally with the redirect URI it is registered with.
+   * login should use, optionally with the redirect URI it is registered with
+   * and the data to pass along in `state`.
    */
-  static prepared(clientId: string, clientSecret: string, redirectUri?: string): OAuthCredentials {
+  static prepared(
+    clientId: string,
+    clientSecret: string,
+    redirectUri?: string,
+    statePayload?: string
+  ): OAuthCredentials {
     return new OAuthCredentials(
       clientId,
       clientSecret,
@@ -306,7 +324,10 @@ export class OAuthCredentials implements ApiCredentials {
       undefined,
       undefined,
       undefined,
-      redirectUri
+      redirectUri,
+      undefined,
+      undefined,
+      statePayload
     );
   }
 
@@ -339,6 +360,7 @@ export class OAuthCredentials implements ApiCredentials {
       redirectUri: this.redirectUri,
       scopes: this.scopes,
       tokenExchangeParameters: this.tokenExchangeParameters,
+      statePayload: this.statePayload,
     };
     return result;
   }
@@ -354,7 +376,8 @@ export class OAuthCredentials implements ApiCredentials {
       parsed.refreshTokenExpiresAt,
       parsed.redirectUri,
       parsed.scopes,
-      parsed.tokenExchangeParameters
+      parsed.tokenExchangeParameters,
+      parsed.statePayload
     );
   }
 }

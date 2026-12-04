@@ -104,8 +104,18 @@ export function readRedirectUriOverride(credentials?: ApiCredentials): string | 
 }
 
 /**
+ * The data a preparation asks login to pass along in `state`, for the page at
+ * its redirect URI to read back; undefined when there is none. See
+ * {@link OAuthCredentials.statePayload}.
+ */
+export function readStatePayload(credentials?: ApiCredentials): string | undefined {
+  return credentials instanceof OAuthCredentials ? credentials.statePayload : undefined;
+}
+
+/**
  * The `state` for an authorization request, carrying the loopback port login
- * is waiting on in its last dot-separated segment.
+ * is waiting on in its last dot-separated segment: `<random>.<port>`, or
+ * `<random>.<base64url of the payload>.<port>` when a payload is given.
  *
  * A prepared redirect URI (see `OAuthCredentials.redirectUri`) points the
  * authorization server at a page latchkey does not control, and that page has
@@ -115,9 +125,20 @@ export function readRedirectUriOverride(credentials?: ApiCredentials): string | 
  * page where to forward to. The random prefix keeps the value unguessable,
  * which is what `state` is for (RFC 6749 §10.12); it is sent for loopback
  * logins too, so that both paths look alike.
+ *
+ * The payload (see `OAuthCredentials.statePayload`) is whatever else the page
+ * needs to know, passed through as is. Anyone can craft an authorization link
+ * with a `state` of their choosing, so the page must not trust what it reads
+ * out of one — least of all as a place to send the authorization code to —
+ * without checking it.
  */
-export function buildAuthorizationState(loopbackPort: number): string {
-  return `${randomUUID()}.${loopbackPort.toString()}`;
+export function buildAuthorizationState(loopbackPort: number, payload?: string): string {
+  const segments = [
+    randomUUID(),
+    ...(payload === undefined ? [] : [Buffer.from(payload).toString('base64url')]),
+    loopbackPort.toString(),
+  ];
+  return segments.join('.');
 }
 
 export interface OAuthCallbackServer {
@@ -143,6 +164,8 @@ export interface OAuthCallbackServerOptions {
    * plugins built on earlier versions send no state at all.
    */
   readonly validateState?: boolean;
+  /** Data to carry in the state; see {@link buildAuthorizationState}. */
+  readonly statePayload?: string;
 }
 
 export type OAuthCallbackOutcome =
@@ -246,7 +269,7 @@ export function startOAuthCallbackServer(
       }
 
       const port = address.port;
-      const state = buildAuthorizationState(port);
+      const state = buildAuthorizationState(port, options.statePayload);
       let timeout: NodeJS.Timeout | undefined;
 
       const codePromise = new Promise<string>((resolve, reject) => {

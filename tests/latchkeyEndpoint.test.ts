@@ -128,6 +128,14 @@ describe('LatchkeyRequestSchema', () => {
     expect(result.success).toBe(true);
   });
 
+  it('should validate auth browser with withPreparation', () => {
+    const result = LatchkeyRequestSchema.safeParse({
+      command: 'auth browser',
+      params: { serviceName: 'slack', withPreparation: '{"clientId":"id"}' },
+    });
+    expect(result.success).toBe(true);
+  });
+
   it('should reject auth browser with a non-boolean detectAccount', () => {
     const result = LatchkeyRequestSchema.safeParse({
       command: 'auth browser',

@@ -184,6 +184,23 @@ describe('McpLoginFlow', () => {
     expect(prepared.clientId).toBe('https://example.com/oauth-client.json');
   });
 
+  it('requires a client id of a service without a registration endpoint', () => {
+    const service = registerService(new McpLoginFlow(PARAMS_WITHOUT_REGISTRATION));
+
+    expect(() =>
+      service.prepareFromJson!({ redirectUri: 'https://example.com/oauth-callback' })
+    ).toThrow(/clientId: required, because the service has no client registration endpoint/);
+  });
+
+  it('accepts input without a client id for a service with a registration endpoint', () => {
+    const service = registerService(new McpLoginFlow(PARAMS));
+
+    const prepared = service.prepareFromJson!({ statePayload: 'payload' }) as OAuthCredentials;
+
+    expect(prepared.clientId).toBe('');
+    expect(prepared.statePayload).toBe('payload');
+  });
+
   it.each([
     ['is not https', 'http://example.com/oauth-client.json'],
     ['has no path', 'https://example.com'],
@@ -243,8 +260,10 @@ describe('McpLoginFlow', () => {
   it('logs in with a prepared Client ID Metadata Document URL instead of registering', async () => {
     const clientId = 'https://example.com/oauth-client.json';
     const redirectUri = 'https://example.com/oauth-callback';
+    const statePayload = 'https://forward.example.com/callback';
     const service = registerService(new McpLoginFlow(PARAMS_WITHOUT_REGISTRATION));
     let authorizationUrl: URL | undefined;
+    let forgedCallbackStatuses: readonly number[] = [];
     // Stands in for the user approving and the prepared redirect page
     // forwarding the code to the loopback port named in the state.
     vi.spyOn(systemBrowser, 'openInSystemBrowser').mockImplementation(async (url) => {
@@ -253,11 +272,19 @@ describe('McpLoginFlow', () => {
       const port = state.split('.').pop()!;
       // The callback server listens on whichever address family `localhost`
       // resolves to first; a browser tries both, and so does this.
-      await Promise.any(
-        ['127.0.0.1', '[::1]'].map((host) =>
-          fetch(`http://${host}:${port}/oauth2callback?code=code-1&state=${state}`)
-        )
-      );
+      const requestCallback = (query: string) =>
+        Promise.any(
+          ['127.0.0.1', '[::1]'].map((host) =>
+            fetch(`http://${host}:${port}/oauth2callback?${query}`)
+          )
+        );
+      // Anything on the machine can reach the loopback callback; without the
+      // state it is refused and the login keeps waiting for the real one.
+      forgedCallbackStatuses = [
+        (await requestCallback('code=forged')).status,
+        (await requestCallback('code=forged&state=wrong')).status,
+      ];
+      await requestCallback(`code=code-1&state=${state}`);
     });
     const requestedUrls: string[] = [];
     let tokenRequestBody = new URLSearchParams();
@@ -271,12 +298,16 @@ describe('McpLoginFlow', () => {
     const result = await service.getSession!('latchkey').login(
       new EncryptedStorage(TEST_ENCRYPTION_KEY),
       {},
-      OAuthCredentials.prepared(clientId, '', redirectUri),
+      OAuthCredentials.prepared(clientId, '', redirectUri, statePayload),
       { systemBrowser: true }
     );
 
+    const stateSegments = authorizationUrl?.searchParams.get('state')?.split('.') ?? [];
+    expect(Buffer.from(stateSegments[1] ?? '', 'base64url').toString()).toBe(statePayload);
     expect(authorizationUrl?.searchParams.get('client_id')).toBe(clientId);
     expect(authorizationUrl?.searchParams.get('redirect_uri')).toBe(redirectUri);
+    expect(forgedCallbackStatuses).toEqual([400, 400]);
+    expect(tokenRequestBody.get('code')).toBe('code-1');
     expect(requestedUrls).toEqual([PARAMS.tokenEndpoint]);
     expect(tokenRequestBody.get('client_id')).toBe(clientId);
     expect(tokenRequestBody.get('redirect_uri')).toBe(redirectUri);
@@ -285,6 +316,7 @@ describe('McpLoginFlow', () => {
     expect(credentials.clientId).toBe(clientId);
     expect(credentials.accessToken).toBe('access-1');
     expect(credentials.redirectUri).toBe(redirectUri);
+    expect(credentials.statePayload).toBe(statePayload);
   });
 
   it('leaves the capturing flows without a check, a refresh, or a preparation', () => {

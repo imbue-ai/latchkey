@@ -187,11 +187,18 @@ export const RedirectUriOverrideSchema = z.string().refine(isHttpUrl, {
 });
 
 /**
+ * Data handed to `latchkey auth prepare` for login to pass along in the
+ * `state` parameter (see `OAuthCredentials.statePayload`).
+ */
+export const StatePayloadSchema = z.string().min(1);
+
+/**
  * JSON accepted by `latchkey auth prepare` for services that register their
  * OAuth client dynamically (RFC 7591) at login: an existing client id to reuse
  * instead of registering, the redirect URI the client is (or is to be)
- * registered with, or both. Given only a redirect URI, login still registers a
- * fresh client, but with that redirect URI rather than the loopback one. Such
+ * registered with, and a state payload. All of them are optional, because
+ * login can make up for whatever is missing: without a client id it registers
+ * a fresh client, and without a redirect URI it uses the loopback one. Such
  * clients are public, so no secret is accepted. `.strict()` rejects unknown
  * keys so typos are reported instead of silently ignored.
  */
@@ -199,11 +206,9 @@ export const DynamicClientPrepareInputSchema = z
   .object({
     clientId: z.string().min(1).optional(),
     redirectUri: RedirectUriOverrideSchema.optional(),
+    statePayload: StatePayloadSchema.optional(),
   })
-  .strict()
-  .refine((input) => input.clientId !== undefined || input.redirectUri !== undefined, {
-    message: 'at least one of clientId or redirectUri is required',
-  });
+  .strict();
 
 export type DynamicClientPrepareInput = z.infer<typeof DynamicClientPrepareInputSchema>;
 
@@ -214,8 +219,9 @@ export type DynamicClientPrepareInput = z.infer<typeof DynamicClientPrepareInput
 export function buildDynamicClientPreparation({
   clientId,
   redirectUri,
+  statePayload,
 }: DynamicClientPrepareInput): OAuthCredentials {
-  return OAuthCredentials.prepared(clientId ?? '', '', redirectUri);
+  return OAuthCredentials.prepared(clientId ?? '', '', redirectUri, statePayload);
 }
 
 /**

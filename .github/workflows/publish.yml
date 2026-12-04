@@ -12,18 +12,22 @@ jobs:
       id-token: write # required for npm trusted publishing + provenance (Sigstore OIDC)
 
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
+
+      # No dependency cache in release jobs, to rule out cache poisoning.
+      # setup-node v4 only caches when `cache:` is set, so zizmor's
+      # cache-poisoning finding (about v5+ automatic caching) doesn't apply.
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: # zizmor: ignore[cache-poisoning]
           node-version: 24
-          cache: 'npm'
           registry-url: 'https://registry.npmjs.org'
 
-      # Trusted publishing (OIDC) requires npm >= 11.5.1.
+      # Trusted publishing (OIDC) requires npm >= 11.5.1. Pinned to an exact version.
       - name: Update npm
-        run: npm install -g npm@latest
+        run: npm install -g npm@11.21.3 # zizmor: ignore[adhoc-packages]
 
       - name: Install dependencies
         run: npm ci
@@ -42,24 +46,30 @@ jobs:
       contents: write # required to upload assets to the GitHub release
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: # zizmor: ignore[cache-poisoning]
           node-version: 24
-          cache: 'npm'
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          no-cache: true
 
       - name: Install dependencies
         run: npm ci
 
       - name: Build standalone binaries
-        run: scripts/buildBinaries.sh "${{ github.event.release.tag_name }}"
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: scripts/buildBinaries.sh "$RELEASE_TAG"
 
       - name: Upload binaries to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" release-binaries/* --clobber
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$RELEASE_TAG" release-binaries/* --clobber

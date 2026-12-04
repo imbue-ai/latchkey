@@ -20,12 +20,12 @@ import {
 import { runCapturedAsync } from '../../curl.js';
 import type { EncryptedStorage } from '../../encryptedStorage.js';
 import {
-  buildAuthorizationState,
   buildLoopbackRedirectUri,
   exchangeCodeForTokens,
   generateCodeChallenge,
   generateCodeVerifier,
   readRedirectUriOverride,
+  readStatePayload,
   refreshAccessToken,
   startOAuthCallbackServer,
   type OAuthTokenResponse,
@@ -107,7 +107,7 @@ export function baseApiUrlOfMcpEndpoint(mcpEndpoint: string): string {
 
 // `buildAuthorizationState` lives in `oauthUtils.ts` so non-MCP OAuth services
 // (e.g. Dropbox) can share the same loopback-port-in-state bounce contract.
-// Re-exported here for existing callers; imported above for internal use.
+// Re-exported here for existing callers.
 export { buildAuthorizationState } from '../../oauthUtils.js';
 
 /**
@@ -518,13 +518,16 @@ export class RemoteMcpSession extends ServiceSession {
     const { mcpEndpoint, oauth, scopes, issuesRefreshTokens } = this.connection;
 
     return withOAuthLoginBrowser(encryptedStorage, launchOptions, loginOptions, async (browser) => {
-      const { port, codePromise } = await startOAuthCallbackServer(browser.closeSignal);
+      const { port, codePromise, state } = await startOAuthCallbackServer(
+        browser.closeSignal,
+        undefined,
+        { validateState: true, statePayload: readStatePayload(oldCredentials) }
+      );
       // A prepared redirect URI wins over the loopback one; the page it
-      // serves forwards the authorization result to the loopback callback,
-      // whose port it reads out of the state below.
+      // serves forwards the authorization result (state included) to the
+      // loopback callback, whose port it reads out of the state.
       const redirectUriOverride = readRedirectUriOverride(oldCredentials);
       const redirectUri = redirectUriOverride ?? buildLoopbackRedirectUri(port);
-      const state = buildAuthorizationState(port);
 
       const client = await this.resolveClient(oldCredentials, redirectUri);
       const clientId = client.client_id;
@@ -563,7 +566,9 @@ export class RemoteMcpSession extends ServiceSession {
         // Carried over so that a re-login reuses the prepared redirect URI
         // alongside the prepared client id.
         redirectUriOverride,
-        resolveGrantedScopes(scopes ?? [], tokens.scope)
+        resolveGrantedScopes(scopes ?? [], tokens.scope),
+        undefined,
+        readStatePayload(oldCredentials)
       );
 
       return {
@@ -598,15 +603,25 @@ export function isAcceptableClientId(clientId: string): boolean {
   );
 }
 
-const RemoteMcpClientPrepareInputSchema = DynamicClientPrepareInputSchema.refine(
-  (input) => input.clientId === undefined || isAcceptableClientId(input.clientId),
-  {
+/**
+ * The prepare schema of a remote MCP service. A client id is optional only
+ * when login can register a client itself, which takes a registration
+ * endpoint.
+ */
+function buildRemoteMcpClientPrepareInputSchema(registrationEndpoint: string | undefined) {
+  return DynamicClientPrepareInputSchema.refine(
+    (input) => input.clientId === undefined || isAcceptableClientId(input.clientId),
+    {
+      path: ['clientId'],
+      message:
+        'a client id that is a URL must be a Client ID Metadata Document URL: ' +
+        'https://, with a path, and without a fragment or credentials',
+    }
+  ).refine((input) => input.clientId !== undefined || registrationEndpoint !== undefined, {
     path: ['clientId'],
-    message:
-      'a client id that is a URL must be a Client ID Metadata Document URL: ' +
-      'https://, with a path, and without a fragment or credentials',
-  }
-);
+    message: 'required, because the service has no client registration endpoint',
+  });
+}
 
 /**
  * When the access token expires, as an ISO timestamp; unknown when the server
@@ -660,7 +675,9 @@ export async function refreshRemoteMcpCredentials(
     accessTokenExpiresAtFrom(tokens),
     apiCredentials.refreshTokenExpiresAt,
     apiCredentials.redirectUri,
-    apiCredentials.scopes
+    apiCredentials.scopes,
+    apiCredentials.tokenExchangeParameters,
+    apiCredentials.statePayload
   );
 }
 
@@ -669,12 +686,17 @@ export async function refreshRemoteMcpCredentials(
  * and/or the redirect URI to use — prepared in advance via `latchkey auth
  * prepare` and stored as token-less OAuth credentials until login (see
  * `DynamicClientPrepareInputSchema`). The client id may be a Client ID
- * Metadata Document URL.
+ * Metadata Document URL, and is required of a service without a registration
+ * endpoint.
  */
-export function prepareRemoteMcpClient(serviceName: string, parsedJson: unknown): ApiCredentials {
+export function prepareRemoteMcpClient(
+  serviceName: string,
+  parsedJson: unknown,
+  registrationEndpoint: string | undefined
+): ApiCredentials {
   return buildPreparedCredentials(
     serviceName,
-    RemoteMcpClientPrepareInputSchema,
+    buildRemoteMcpClientPrepareInputSchema(registrationEndpoint),
     parsedJson,
     buildDynamicClientPreparation
   );
@@ -713,7 +735,11 @@ export class RemoteMcpService extends Service {
   }
 
   override prepareFromJson(parsedJson: unknown): ApiCredentials {
-    return prepareRemoteMcpClient(this.name, parsedJson);
+    return prepareRemoteMcpClient(
+      this.name,
+      parsedJson,
+      this.definition.oauth.registrationEndpoint
+    );
   }
 
   /**

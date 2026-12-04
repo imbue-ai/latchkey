@@ -9,6 +9,7 @@ import {
   generateCodeChallenge,
   exchangeCodeForTokens,
   readRedirectUriOverride,
+  readStatePayload,
   refreshAccessToken,
   findScopesNotGranted,
   resolveGrantedScopes,
@@ -103,6 +104,18 @@ describe('startOAuthCallbackServer', () => {
     expect(state.length).toBeGreaterThan(port.toString().length + 20);
   });
 
+  it('hands out a state carrying the given payload ahead of its port', async () => {
+    const { port, state } = await startOAuthCallbackServer(undefined, undefined, {
+      statePayload: 'https://forward.example.com/callback',
+    });
+    const segments = state.split('.');
+
+    expect(Buffer.from(segments[1]!, 'base64url').toString()).toBe(
+      'https://forward.example.com/callback'
+    );
+    expect(segments[2]).toBe(port.toString());
+  });
+
   it('without validateState: accepts a callback that carries no state', async () => {
     const { port, codePromise } = await startOAuthCallbackServer();
 
@@ -184,6 +197,25 @@ describe('buildLoopbackRedirectUri', () => {
     expect(buildLoopbackRedirectUri(54321, '/ramp-callback')).toBe(
       'http://localhost:54321/ramp-callback'
     );
+  });
+});
+
+describe('readStatePayload', () => {
+  it('reports the state payload of prepared OAuth credentials', () => {
+    const prepared = OAuthCredentials.prepared(
+      'client-id',
+      '',
+      'https://example.com/oauth-callback/',
+      'payload'
+    );
+
+    expect(readStatePayload(prepared)).toBe('payload');
+  });
+
+  it('reports nothing for credentials without one, of another type, or for none at all', () => {
+    expect(readStatePayload(new OAuthCredentials('client-id', 'secret'))).toBeUndefined();
+    expect(readStatePayload(new AuthorizationBearer('token'))).toBeUndefined();
+    expect(readStatePayload()).toBeUndefined();
   });
 });
 

@@ -4269,6 +4269,26 @@ describe('CLI commands with dependency injection', () => {
       });
     });
 
+    it('forwards `auth browser --with-preparation` to the gateway', async () => {
+      const fetchMock = makeFetchMock(
+        new Response(JSON.stringify({ result: { account: 'work' } }), { status: 200 })
+      );
+      const deps = createMockDependencies({
+        config: createMockConfig({ gatewayUrl: GATEWAY_URL }),
+      });
+
+      await runCommand(
+        ['auth', 'browser', 'slack', '--with-preparation', '{"clientId":"id"}'],
+        deps
+      );
+
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(JSON.parse(init.body as string) as unknown).toEqual({
+        command: 'auth browser',
+        params: { serviceName: 'slack', withPreparation: '{"clientId":"id"}' },
+      });
+    });
+
     it('forwards `auth browser --scopes` to the gateway as a list of scopes', async () => {
       const fetchMock = makeFetchMock(
         new Response(JSON.stringify({ result: null }), { status: 200 })

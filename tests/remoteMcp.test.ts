@@ -25,6 +25,19 @@ describe('buildAuthorizationState', () => {
     expect(state.split('.').pop()).toBe('54321');
   });
 
+  it('carries a payload, base64url-encoded, in the segment before the port', () => {
+    const payload = 'https://forward.example.com/callback?tenant=a.b';
+    const segments = buildAuthorizationState(54321, payload).split('.');
+
+    expect(segments).toHaveLength(3);
+    expect(Buffer.from(segments[1]!, 'base64url').toString()).toBe(payload);
+    expect(segments[2]).toBe('54321');
+  });
+
+  it('has no payload segment when no payload is given', () => {
+    expect(buildAuthorizationState(54321).split('.')).toHaveLength(2);
+  });
+
   it('prefixes the port with an unguessable value', () => {
     const state = buildAuthorizationState(54321);
     const [prefix] = state.split('.');

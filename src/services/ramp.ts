@@ -12,7 +12,6 @@
  * the standard REST endpoints). Spec: https://api.ramp.com/v1/public/agent-tools/spec/.
  */
 
-import { randomUUID } from 'node:crypto';
 import type { Browser, BrowserContext, Response } from 'playwright';
 import { ApiCredentials, OAuthCredentials } from '../apiCredentials/base.js';
 import {
@@ -128,9 +127,10 @@ class RampOAuthServiceSession extends ServiceSession {
     return withOAuthLoginBrowser(encryptedStorage, launchOptions, loginOptions, async (browser) => {
       // 1. Stand up the localhost callback server (random port; Ramp's public
       //    client allows arbitrary loopback ports per RFC 8252).
-      const { port, codePromise } = await startOAuthCallbackServer(
+      const { port, codePromise, state } = await startOAuthCallbackServer(
         browser.closeSignal,
-        RAMP_OAUTH_CALLBACK_PATH
+        RAMP_OAUTH_CALLBACK_PATH,
+        { validateState: true }
       );
       const redirectUri = buildLoopbackRedirectUri(port, RAMP_OAUTH_CALLBACK_PATH);
 
@@ -146,7 +146,7 @@ class RampOAuthServiceSession extends ServiceSession {
       authUrl.searchParams.set('redirect_uri', redirectUri);
       const requestedScopes = [RAMP_ACCOUNT_SCOPE, ...(loginOptions.scopes ?? this.defaultScopes)];
       authUrl.searchParams.set('scope', requestedScopes.join(' '));
-      authUrl.searchParams.set('state', randomUUID());
+      authUrl.searchParams.set('state', state);
       authUrl.searchParams.set('code_challenge', codeChallenge);
       authUrl.searchParams.set('code_challenge_method', 'S256');
       authUrl.searchParams.set('auth_level', 'auto');

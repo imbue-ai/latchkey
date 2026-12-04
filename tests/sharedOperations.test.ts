@@ -1301,6 +1301,156 @@ describe('operations', () => {
         expect(reusedCredentials.accessToken).toBe('old-access-token');
       });
 
+      it('uses the given preparation in place of the stored one and the account credentials', async () => {
+        const login = vi.fn().mockResolvedValue({
+          credentials: new OAuthCredentials('given-client', 'given-secret', 'new-access-token'),
+          account: '',
+        });
+        const prepareFromJson = vi
+          .fn()
+          .mockReturnValue(OAuthCredentials.prepared('given-client', 'given-secret'));
+        const service = createMockService({
+          getAccount: undefined,
+          getSession: vi.fn().mockReturnValue({ prepare: vi.fn(), login }),
+          prepareFromJson,
+        });
+        const registry = new ServiceRegistry([service]);
+        const store = createApiCredentialStore();
+        store.savePreparation('slack', new OAuthCredentials('prepared-client', 'prepared-secret'));
+        store.save(
+          'slack',
+          new OAuthCredentials('work-client', 'work-secret', 'old-access-token'),
+          'work'
+        );
+        const encryptedStorage = new EncryptedStorage(TEST_ENCRYPTION_KEY);
+
+        await authBrowser(
+          registry,
+          store,
+          encryptedStorage,
+          prepareBrowserConfig(),
+          'slack',
+          'work',
+          { withPreparation: '{"clientId":"given-client","clientSecret":"given-secret"}' }
+        );
+
+        expect(prepareFromJson).toHaveBeenCalledWith({
+          clientId: 'given-client',
+          clientSecret: 'given-secret',
+        });
+        const usedCredentials = login.mock.calls[0]?.[2] as OAuthCredentials;
+        expect(usedCredentials.clientId).toBe('given-client');
+        expect(usedCredentials.accessToken).toBeUndefined();
+        // The given preparation applies to this login only.
+        expect((store.getPreparation('slack') as OAuthCredentials).clientId).toBe(
+          'prepared-client'
+        );
+      });
+
+      it('lets the given preparation stand in for a missing stored one', async () => {
+        const login = vi.fn().mockResolvedValue({
+          credentials: new OAuthCredentials('given-client', 'given-secret', 'new-access-token'),
+          account: '',
+        });
+        const service = createMockService({
+          getAccount: undefined,
+          getSession: vi.fn().mockReturnValue({ prepare: vi.fn(), login }),
+          prepareFromJson: vi
+            .fn()
+            .mockReturnValue(OAuthCredentials.prepared('given-client', 'given-secret')),
+        });
+        const registry = new ServiceRegistry([service]);
+        const store = createApiCredentialStore();
+        const encryptedStorage = new EncryptedStorage(TEST_ENCRYPTION_KEY);
+
+        await authBrowser(
+          registry,
+          store,
+          encryptedStorage,
+          prepareBrowserConfig(),
+          'slack',
+          undefined,
+          { withPreparation: '{"clientId":"given-client","clientSecret":"given-secret"}' }
+        );
+
+        expect((login.mock.calls[0]?.[2] as OAuthCredentials).clientId).toBe('given-client');
+        expect(store.getPreparation('slack')).toBeNull();
+      });
+
+      it('does not require the named account to exist when a preparation is given', async () => {
+        const login = vi.fn().mockResolvedValue({
+          credentials: new OAuthCredentials('given-client', 'given-secret', 'new-access-token'),
+          account: 'detected',
+        });
+        const service = createMockService({
+          getSession: vi.fn().mockReturnValue({ prepare: vi.fn(), login }),
+          prepareFromJson: vi
+            .fn()
+            .mockReturnValue(OAuthCredentials.prepared('given-client', 'given-secret')),
+        });
+        const registry = new ServiceRegistry([service]);
+        const store = createApiCredentialStore();
+        const encryptedStorage = new EncryptedStorage(TEST_ENCRYPTION_KEY);
+
+        const result = await authBrowser(
+          registry,
+          store,
+          encryptedStorage,
+          prepareBrowserConfig(),
+          'slack',
+          'missing',
+          { withPreparation: '{"clientId":"given-client","clientSecret":"given-secret"}' }
+        );
+
+        expect(result).toEqual({ account: 'detected' });
+        expect((login.mock.calls[0]?.[2] as OAuthCredentials).clientId).toBe('given-client');
+      });
+
+      it('rejects a given preparation that is not valid JSON before logging in', async () => {
+        const login = vi.fn();
+        const service = createMockService({
+          getAccount: undefined,
+          getSession: vi.fn().mockReturnValue({ prepare: vi.fn(), login }),
+          prepareFromJson: vi.fn(),
+        });
+        const registry = new ServiceRegistry([service]);
+        const encryptedStorage = new EncryptedStorage(TEST_ENCRYPTION_KEY);
+
+        await expect(
+          authBrowser(
+            registry,
+            createApiCredentialStore(),
+            encryptedStorage,
+            prepareBrowserConfig(),
+            'slack',
+            undefined,
+            { withPreparation: '{not json' }
+          )
+        ).rejects.toThrow(PrepareInputInvalidError);
+        expect(login).not.toHaveBeenCalled();
+      });
+
+      it('rejects a given preparation for a service that does not support prepare', async () => {
+        const service = createMockService({
+          getAccount: undefined,
+          getSession: vi.fn().mockReturnValue({ login: vi.fn() }),
+        });
+        const registry = new ServiceRegistry([service]);
+        const encryptedStorage = new EncryptedStorage(TEST_ENCRYPTION_KEY);
+
+        await expect(
+          authBrowser(
+            registry,
+            createApiCredentialStore(),
+            encryptedStorage,
+            prepareBrowserConfig(),
+            'slack',
+            undefined,
+            { withPreparation: '{}' }
+          )
+        ).rejects.toThrow(PrepareNotSupportedError);
+      });
+
       it('still requires a preparation when the service has none', async () => {
         const service = createMockService({
           getAccount: undefined,
@@ -1616,12 +1766,13 @@ describe('operations', () => {
           clientId: 'cid',
           clientSecret: 'csecret',
           redirectUri: 'https://example.com/oauth-callback/',
+          statePayload: 'payload',
         })
       );
 
-      expect((store.getPreparation('google-gmail') as OAuthCredentials).redirectUri).toBe(
-        'https://example.com/oauth-callback/'
-      );
+      const preparation = store.getPreparation('google-gmail') as OAuthCredentials;
+      expect(preparation.redirectUri).toBe('https://example.com/oauth-callback/');
+      expect(preparation.statePayload).toBe('payload');
     });
 
     it('stores a prepared redirect URI for notion-mcp', () => {
@@ -1682,14 +1833,17 @@ describe('operations', () => {
       expect(store.getPreparation('notion-mcp')).toBeNull();
     });
 
-    it('rejects notion-mcp input with neither clientId nor redirectUri', () => {
+    it('accepts notion-mcp input with neither clientId nor redirectUri', () => {
       const registry = new ServiceRegistry([NOTION_MCP]);
       const store = createApiCredentialStore();
 
-      expect(() => prepareService(registry, store, 'notion-mcp', '{}')).toThrow(
-        /at least one of clientId or redirectUri/
-      );
-      expect(store.getPreparation('notion-mcp')).toBeNull();
+      prepareService(registry, store, 'notion-mcp', JSON.stringify({ statePayload: 'payload' }));
+
+      const preparation = store.getPreparation('notion-mcp');
+      expect(preparation).toBeInstanceOf(OAuthCredentials);
+      expect((preparation as OAuthCredentials).clientId).toBe('');
+      expect((preparation as OAuthCredentials).redirectUri).toBeUndefined();
+      expect((preparation as OAuthCredentials).statePayload).toBe('payload');
     });
 
     it('rejects an empty notion-mcp clientId', () => {
@@ -1725,6 +1879,42 @@ describe('operations', () => {
       expect(preparation.clientSecret).toBe('');
       expect(preparation.redirectUri).toBe('https://example.com/oauth-callback/');
       expect(preparation.accessToken).toBeUndefined();
+    });
+
+    // Dropbox login cannot add a redirect URI to an app it did not create.
+    it('rejects a dropbox clientId without a redirectUri', () => {
+      const registry = new ServiceRegistry([DROPBOX]);
+      const store = createApiCredentialStore();
+
+      expect(() =>
+        prepareService(registry, store, 'dropbox', JSON.stringify({ clientId: 'app-key' }))
+      ).toThrow(/redirectUri: required when a clientId is given/);
+      expect(store.getPreparation('dropbox')).toBeNull();
+    });
+
+    it('stores a dropbox clientId together with its redirectUri', () => {
+      const registry = new ServiceRegistry([DROPBOX]);
+      const store = createApiCredentialStore();
+
+      prepareService(
+        registry,
+        store,
+        'dropbox',
+        JSON.stringify({ clientId: 'app-key', redirectUri: 'https://example.com/oauth-callback' })
+      );
+
+      const preparation = store.getPreparation('dropbox') as OAuthCredentials;
+      expect(preparation.clientId).toBe('app-key');
+      expect(preparation.redirectUri).toBe('https://example.com/oauth-callback');
+    });
+
+    it('accepts dropbox input with neither clientId nor redirectUri', () => {
+      const registry = new ServiceRegistry([DROPBOX]);
+      const store = createApiCredentialStore();
+
+      prepareService(registry, store, 'dropbox', JSON.stringify({ statePayload: 'payload' }));
+
+      expect((store.getPreparation('dropbox') as OAuthCredentials).statePayload).toBe('payload');
     });
   });
 });
