@@ -142,7 +142,7 @@ export class McpLoginFlow implements LoginFlow {
   }
 
   prepareFromJson(serviceName: string, parsedJson: unknown): ApiCredentials {
-    return prepareRemoteMcpClient(serviceName, parsedJson);
+    return prepareRemoteMcpClient(serviceName, parsedJson, this.params.registrationEndpoint);
   }
 }
 

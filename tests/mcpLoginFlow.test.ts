@@ -184,6 +184,23 @@ describe('McpLoginFlow', () => {
     expect(prepared.clientId).toBe('https://example.com/oauth-client.json');
   });
 
+  it('requires a client id of a service without a registration endpoint', () => {
+    const service = registerService(new McpLoginFlow(PARAMS_WITHOUT_REGISTRATION));
+
+    expect(() =>
+      service.prepareFromJson!({ redirectUri: 'https://example.com/oauth-callback' })
+    ).toThrow(/clientId: required, because the service has no client registration endpoint/);
+  });
+
+  it('accepts input without a client id for a service with a registration endpoint', () => {
+    const service = registerService(new McpLoginFlow(PARAMS));
+
+    const prepared = service.prepareFromJson!({ statePayload: 'payload' }) as OAuthCredentials;
+
+    expect(prepared.clientId).toBe('');
+    expect(prepared.statePayload).toBe('payload');
+  });
+
   it.each([
     ['is not https', 'http://example.com/oauth-client.json'],
     ['has no path', 'https://example.com'],

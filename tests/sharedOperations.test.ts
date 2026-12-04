@@ -1833,14 +1833,17 @@ describe('operations', () => {
       expect(store.getPreparation('notion-mcp')).toBeNull();
     });
 
-    it('rejects notion-mcp input with neither clientId nor redirectUri', () => {
+    it('accepts notion-mcp input with neither clientId nor redirectUri', () => {
       const registry = new ServiceRegistry([NOTION_MCP]);
       const store = createApiCredentialStore();
 
-      expect(() => prepareService(registry, store, 'notion-mcp', '{}')).toThrow(
-        /at least one of clientId or redirectUri/
-      );
-      expect(store.getPreparation('notion-mcp')).toBeNull();
+      prepareService(registry, store, 'notion-mcp', JSON.stringify({ statePayload: 'payload' }));
+
+      const preparation = store.getPreparation('notion-mcp');
+      expect(preparation).toBeInstanceOf(OAuthCredentials);
+      expect((preparation as OAuthCredentials).clientId).toBe('');
+      expect((preparation as OAuthCredentials).redirectUri).toBeUndefined();
+      expect((preparation as OAuthCredentials).statePayload).toBe('payload');
     });
 
     it('rejects an empty notion-mcp clientId', () => {
@@ -1876,6 +1879,42 @@ describe('operations', () => {
       expect(preparation.clientSecret).toBe('');
       expect(preparation.redirectUri).toBe('https://example.com/oauth-callback/');
       expect(preparation.accessToken).toBeUndefined();
+    });
+
+    // Dropbox login cannot add a redirect URI to an app it did not create.
+    it('rejects a dropbox clientId without a redirectUri', () => {
+      const registry = new ServiceRegistry([DROPBOX]);
+      const store = createApiCredentialStore();
+
+      expect(() =>
+        prepareService(registry, store, 'dropbox', JSON.stringify({ clientId: 'app-key' }))
+      ).toThrow(/redirectUri: required when a clientId is given/);
+      expect(store.getPreparation('dropbox')).toBeNull();
+    });
+
+    it('stores a dropbox clientId together with its redirectUri', () => {
+      const registry = new ServiceRegistry([DROPBOX]);
+      const store = createApiCredentialStore();
+
+      prepareService(
+        registry,
+        store,
+        'dropbox',
+        JSON.stringify({ clientId: 'app-key', redirectUri: 'https://example.com/oauth-callback' })
+      );
+
+      const preparation = store.getPreparation('dropbox') as OAuthCredentials;
+      expect(preparation.clientId).toBe('app-key');
+      expect(preparation.redirectUri).toBe('https://example.com/oauth-callback');
+    });
+
+    it('accepts dropbox input with neither clientId nor redirectUri', () => {
+      const registry = new ServiceRegistry([DROPBOX]);
+      const store = createApiCredentialStore();
+
+      prepareService(registry, store, 'dropbox', JSON.stringify({ statePayload: 'payload' }));
+
+      expect((store.getPreparation('dropbox') as OAuthCredentials).statePayload).toBe('payload');
     });
   });
 });

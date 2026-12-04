@@ -603,15 +603,25 @@ export function isAcceptableClientId(clientId: string): boolean {
   );
 }
 
-const RemoteMcpClientPrepareInputSchema = DynamicClientPrepareInputSchema.refine(
-  (input) => input.clientId === undefined || isAcceptableClientId(input.clientId),
-  {
+/**
+ * The prepare schema of a remote MCP service. A client id is optional only
+ * when login can register a client itself, which takes a registration
+ * endpoint.
+ */
+function buildRemoteMcpClientPrepareInputSchema(registrationEndpoint: string | undefined) {
+  return DynamicClientPrepareInputSchema.refine(
+    (input) => input.clientId === undefined || isAcceptableClientId(input.clientId),
+    {
+      path: ['clientId'],
+      message:
+        'a client id that is a URL must be a Client ID Metadata Document URL: ' +
+        'https://, with a path, and without a fragment or credentials',
+    }
+  ).refine((input) => input.clientId !== undefined || registrationEndpoint !== undefined, {
     path: ['clientId'],
-    message:
-      'a client id that is a URL must be a Client ID Metadata Document URL: ' +
-      'https://, with a path, and without a fragment or credentials',
-  }
-);
+    message: 'required, because the service has no client registration endpoint',
+  });
+}
 
 /**
  * When the access token expires, as an ISO timestamp; unknown when the server
@@ -676,12 +686,17 @@ export async function refreshRemoteMcpCredentials(
  * and/or the redirect URI to use — prepared in advance via `latchkey auth
  * prepare` and stored as token-less OAuth credentials until login (see
  * `DynamicClientPrepareInputSchema`). The client id may be a Client ID
- * Metadata Document URL.
+ * Metadata Document URL, and is required of a service without a registration
+ * endpoint.
  */
-export function prepareRemoteMcpClient(serviceName: string, parsedJson: unknown): ApiCredentials {
+export function prepareRemoteMcpClient(
+  serviceName: string,
+  parsedJson: unknown,
+  registrationEndpoint: string | undefined
+): ApiCredentials {
   return buildPreparedCredentials(
     serviceName,
-    RemoteMcpClientPrepareInputSchema,
+    buildRemoteMcpClientPrepareInputSchema(registrationEndpoint),
     parsedJson,
     buildDynamicClientPreparation
   );
@@ -720,7 +735,11 @@ export class RemoteMcpService extends Service {
   }
 
   override prepareFromJson(parsedJson: unknown): ApiCredentials {
-    return prepareRemoteMcpClient(this.name, parsedJson);
+    return prepareRemoteMcpClient(
+      this.name,
+      parsedJson,
+      this.definition.oauth.registrationEndpoint
+    );
   }
 
   /**

@@ -71,6 +71,44 @@ const DEFAULT_SCOPES = [
 
 const CODE_ARRIVED = Symbol('codeArrived');
 
+/**
+ * A client id is only usable together with the redirect URI registered on its
+ * app: Dropbox matches redirect URIs exactly, so the per-login loopback URI
+ * (with its ephemeral port) cannot be registered in advance, and login cannot
+ * add one to an app it did not just create.
+ */
+const DropboxPrepareInputSchema = DynamicClientPrepareInputSchema.refine(
+  (input) => input.clientId === undefined || input.redirectUri !== undefined,
+  {
+    path: ['redirectUri'],
+    message: 'required when a clientId is given',
+  }
+);
+
+/**
+ * The app key of an existing app to authorize instead of creating one: a
+ * prepared or previously used client whose redirect URI is known, and which
+ * is not known to lack any of the requested scopes. An app's scopes are
+ * enabled when it is created, and what an earlier login was granted is the
+ * only record of them.
+ */
+function readReusableAppKey(
+  oldCredentials: ApiCredentials | undefined,
+  requestedScopes: readonly string[]
+): string | undefined {
+  if (
+    !(oldCredentials instanceof OAuthCredentials) ||
+    oldCredentials.clientId === '' ||
+    oldCredentials.redirectUri === undefined
+  ) {
+    return undefined;
+  }
+  const knownScopes = oldCredentials.scopes;
+  const coversRequestedScopes =
+    knownScopes === undefined || requestedScopes.every((scope) => knownScopes.includes(scope));
+  return coversRequestedScopes ? oldCredentials.clientId : undefined;
+}
+
 // Time allowed for the user to accept the Dropbox API Terms and Conditions.
 const TERMS_OF_SERVICE_USER_INTERACTION_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -255,6 +293,11 @@ class DropboxServiceSession extends BrowserFollowupServiceSession {
       throw new LoginFailedError('No page available in browser context.');
     }
 
+    const reusableAppKey = readReusableAppKey(oldCredentials, scopes);
+    if (reusableAppKey !== undefined) {
+      return await this.authorizeApp(page, reusableAppKey, scopes, oldCredentials, true);
+    }
+
     await page.goto(CREATE_APP_URL, {
       waitUntil: 'domcontentloaded',
     });
@@ -329,13 +372,14 @@ class DropboxServiceSession extends BrowserFollowupServiceSession {
       throw new LoginFailedError('Failed to read Dropbox app key.');
     }
 
-    return await this.authorizeApp(page, appKey, scopes, oldCredentials);
+    return await this.authorizeApp(page, appKey, scopes, oldCredentials, false);
   }
 
   /**
-   * Run the authorization-code + PKCE flow against the freshly created app to
-   * obtain a refresh token. The redirect URI is registered on the app first
-   * because Dropbox requires it to match the authorization request exactly.
+   * Run the authorization-code + PKCE flow against the app to obtain a refresh
+   * token. For a freshly created app, the redirect URI is registered on it
+   * first because Dropbox requires it to match the authorization request
+   * exactly; a reused app (see `readReusableAppKey`) has it registered already.
    *
    * A prepared redirect URI (set via `latchkey auth prepare dropbox
    * '{"redirectUri":"https://imbue-ai.github.io/oauth-callback"}'`) and stored on the
@@ -351,7 +395,8 @@ class DropboxServiceSession extends BrowserFollowupServiceSession {
     page: Page,
     appKey: string,
     scopes: readonly string[],
-    oldCredentials?: ApiCredentials
+    oldCredentials: ApiCredentials | undefined,
+    isRedirectUriRegistered: boolean
   ): Promise<ApiCredentials> {
     const abortController = new AbortController();
     const closeHandler = () => {
@@ -372,7 +417,9 @@ class DropboxServiceSession extends BrowserFollowupServiceSession {
       const redirectUriOverride = readRedirectUriOverride(oldCredentials);
       const redirectUri = redirectUriOverride ?? buildLoopbackRedirectUri(port);
 
-      await this.registerRedirectUri(page, redirectUri);
+      if (!isRedirectUriRegistered) {
+        await this.registerRedirectUri(page, redirectUri);
+      }
 
       const codeVerifier = generateCodeVerifier();
       const codeChallenge = generateCodeChallenge(codeVerifier);
@@ -394,7 +441,8 @@ class DropboxServiceSession extends BrowserFollowupServiceSession {
       // clicked through on the user's behalf below.
       await page.goto(authorizeUrl.toString(), { waitUntil: 'domcontentloaded' });
 
-      // The app was just created by the operator on their own account, so
+      // The app was just created by the operator on their own account, or
+      // named by them in a preparation, so
       // granting is the intended action; auto-click through the two consent
       // screens ("Before you connect this app..." -> Continue, then
       // "[app] would like to: ..." -> Allow) that gate the authorization code.
@@ -574,8 +622,12 @@ export class Dropbox extends Service {
   }
 
   /**
-   * Dropbox creates its OAuth app (and thus the client id) at login, so the
-   * only thing that can be prepared in advance is the redirect URI — typically
+   * Dropbox creates its OAuth app (and thus the client id) at login, unless
+   * the app key of an existing app is prepared as the client id, in which case
+   * login only authorizes that app. Such an app has to have the prepared
+   * redirect URI registered and the requested scopes enabled already.
+   *
+   * The redirect URI is typically
    * a fixed `https://imbue-ai.github.io/oauth-callback` bounce page that forwards the
    * authorization result to latchkey's loopback callback (whose port it reads
    * out of the `state` parameter). Using one avoids the per-run http loopback
@@ -586,7 +638,7 @@ export class Dropbox extends Service {
   override prepareFromJson(parsedJson: unknown): ApiCredentials {
     return buildPreparedCredentials(
       this.name,
-      DynamicClientPrepareInputSchema,
+      DropboxPrepareInputSchema,
       parsedJson,
       buildDynamicClientPreparation
     );
