@@ -87,7 +87,7 @@ import {
   CurlParseError,
   extractUrlFromCurlArguments,
   run as curlRun,
-  runAsync as curlRunAsync,
+  runStreaming as curlRunStreaming,
 } from './curl.js';
 import {
   checkPermission,
@@ -160,7 +160,7 @@ export interface CliDependencies {
   readonly apiCredentialsTypes: readonly ApiCredentialsType[];
   readonly config: Config;
   readonly runCurl: (args: readonly string[]) => CurlResult;
-  readonly runCurlAsync: typeof curlRunAsync;
+  readonly runCurlStreaming: typeof curlRunStreaming;
   readonly checkPermission: (
     request: Request,
     configPath: string,
@@ -199,7 +199,7 @@ export async function createDefaultDependencies(): Promise<CliDependencies> {
     ),
     config,
     runCurl: curlRun,
-    runCurlAsync: curlRunAsync,
+    runCurlStreaming: curlRunStreaming,
     checkPermission: checkPermission,
     confirm: defaultConfirm,
     readStdin: defaultReadStdin,

@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { platform } from 'node:os';
-import { runAsync } from '../src/curl.js';
+import { buffer } from 'node:stream/consumers';
+import { runStreaming } from '../src/curl.js';
 import {
   UnsupportedCurlArgumentError,
   buildCurlConfigFileContent,
@@ -166,7 +167,7 @@ describe('running curl with concealed arguments', () => {
   });
 
   it('sends the same request the arguments describe', async () => {
-    const result = await runAsync(
+    const curl = runStreaming(
       [
         '-sS',
         '-XPUT',
@@ -176,11 +177,12 @@ describe('running curl with concealed arguments', () => {
         '@-',
         `${url}/some/path?first=1&second=two`,
       ],
-      { stdin: Buffer.from('line one\nline two'), timeout: 10 }
+      { stdin: Buffer.from('line one\nline two') }
     );
+    const [stdout, result] = await Promise.all([buffer(curl.stdout), curl.completion]);
     expect(result.stderr).toBe('');
     expect(result.returncode).toBe(0);
-    const received = JSON.parse(result.stdout.toString()) as {
+    const received = JSON.parse(stdout.toString()) as {
       method: string;
       path: string;
       headers: Record<string, string>;

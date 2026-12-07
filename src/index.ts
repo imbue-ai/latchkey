@@ -63,6 +63,8 @@ export {
   resetSubprocessRunner,
   setAsyncSubprocessRunner,
   resetAsyncSubprocessRunner,
+  setStreamingSubprocessRunner,
+  resetStreamingSubprocessRunner,
 } from './curl.js';
 
 export {

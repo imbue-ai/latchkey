@@ -10,9 +10,11 @@ import * as http from 'node:http';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { Transform, type Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { ApiCredentialsUsageError } from '../apiCredentials/base.js';
 import { AmbiguousAccountError, type ApiCredentialStore } from '../apiCredentials/store.js';
-import type { AsyncCurlResult } from '../curl.js';
+import type { StreamingCurlCompletion, StreamingCurlProcess } from '../curl.js';
 import type { CliDependencies } from '../cliCommands.js';
 import {
   CredentialsExpiredError,
@@ -120,7 +122,10 @@ function sendErrorResponse(
  * equivalent passthrough-mode call would have shown. When stderr is empty
  * we fall back to a generic placeholder.
  */
-function sendUpstreamCurlFailure(response: http.ServerResponse, result: AsyncCurlResult): void {
+function sendUpstreamCurlFailure(
+  response: http.ServerResponse,
+  result: StreamingCurlCompletion
+): void {
   const stderrMessage = result.stderr.trim();
   const message = stderrMessage === '' ? ErrorMessages.upstreamRequestFailed : stderrMessage;
   sendErrorResponse(response, 502, message);
@@ -278,15 +283,13 @@ function readRequestBody(
   });
 }
 
-/**
- * Forward parsed upstream response to the client.
- */
-function forwardResponse(
-  response: http.ServerResponse,
-  parsed: { statusCode: number; headers: ReadonlyMap<string, readonly string[]> },
-  body: Buffer
-): void {
-  for (const [name, values] of parsed.headers) {
+interface ResponseHead {
+  readonly statusCode: number;
+  readonly headers: ReadonlyMap<string, readonly string[]>;
+}
+
+function sendResponseHead(response: http.ServerResponse, head: ResponseHead): void {
+  for (const [name, values] of head.headers) {
     if (HOP_BY_HOP_HEADERS.has(name)) {
       continue;
     }
@@ -296,8 +299,106 @@ function forwardResponse(
       response.setHeader(name, [...values]);
     }
   }
-  response.writeHead(parsed.statusCode);
-  response.end(body);
+  response.writeHead(head.statusCode);
+}
+
+function readHeaderDump(headerFile: string): string | null {
+  try {
+    return readFileSync(headerFile, 'utf-8');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Wait until curl has written the first byte of the response body, or has
+ * closed its output without writing any. Resolves to whether there is a body.
+ */
+function waitForFirstBodyByte(stdout: Readable): Promise<boolean> {
+  return new Promise((resolve) => {
+    const settle = (): void => {
+      stdout.off('readable', settle);
+      stdout.off('close', settle);
+      resolve(stdout.readableLength > 0);
+    };
+    stdout.on('readable', settle);
+    stdout.on('close', settle);
+    // Stays attached so that a failing pipe never becomes an uncaught error;
+    // curl's exit code reports what went wrong.
+    stdout.on('error', settle);
+  });
+}
+
+/**
+ * Relay curl's response to the client while it arrives, and return what to
+ * log as the outcome.
+ *
+ * curl has written the response head to `headerFile` by the time it writes
+ * the first body byte, so the head goes out with that byte and the rest of
+ * the body is piped through, a slow client pausing curl rather than growing
+ * a buffer.
+ */
+async function relayCurlResponse(
+  curl: StreamingCurlProcess,
+  headerFile: string,
+  response: http.ServerResponse
+): Promise<string> {
+  if (await waitForFirstBodyByte(curl.stdout)) {
+    const parsed = parseResponseHeaders(readHeaderDump(headerFile) ?? '');
+    const statusCode = parsed.statusCode || 200;
+    sendResponseHead(response, { statusCode, headers: parsed.headers });
+
+    let relayedByteCount = 0;
+    const byteCounter = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        relayedByteCount += chunk.length;
+        callback(null, chunk);
+      },
+    });
+    const [relay, completion] = await Promise.allSettled([
+      pipeline(curl.stdout, byteCounter, response, { end: false }),
+      curl.completion,
+    ]);
+    if (relay.status === 'rejected') {
+      // The client closed the connection, which a client that was told the
+      // length may do as soon as it has that many bytes, without waiting for
+      // the gateway to finish the response.
+      const announcedLength = Number(parsed.headers.get('content-length')?.[0] ?? NaN);
+      curl.kill();
+      response.destroy();
+      return relayedByteCount >= announcedLength
+        ? String(statusCode)
+        : `${String(statusCode)} (client disconnected)`;
+    }
+    if (completion.status === 'rejected' || completion.value.returncode !== 0) {
+      // The head is already out, so the only honest signal left is a broken
+      // connection: the client must not take a cut-off body for a whole one.
+      response.destroy();
+      return `${String(statusCode)} (interrupted)`;
+    }
+    response.end();
+    return String(statusCode);
+  }
+
+  // Nothing is left to read, but the stream only closes once it is drained.
+  curl.stdout.resume();
+  const completion = await curl.completion;
+  if (response.destroyed) {
+    return 'client disconnected';
+  }
+  const headerDump = readHeaderDump(headerFile);
+  if (headerDump === null || (completion.returncode !== 0 && headerDump.trim() === '')) {
+    sendUpstreamCurlFailure(response, completion);
+    return '502';
+  }
+  // A response without a body. curl may still have failed after receiving
+  // the head (it does when a HEAD response announces a length, for one), in
+  // which case the head is all there is to forward.
+  const parsed = parseResponseHeaders(headerDump);
+  const statusCode = parsed.statusCode || 200;
+  sendResponseHead(response, { statusCode, headers: parsed.headers });
+  response.end();
+  return String(statusCode);
 }
 
 /**
@@ -460,55 +561,19 @@ export async function handleGatewayRequest(
 
   try {
     // Add curl flags for capturing response metadata. `-sS` silences the
-    // progress meter (which would otherwise pollute the captured response
-    // body) while still letting error messages reach stderr, so
-    // `sendUpstreamCurlFailure` can surface the real failure reason to the
-    // client instead of the generic fallback.
-    const curlArgs = ['-sS', '-D', headerFile, ...allArguments];
+    // progress meter (which would otherwise pollute the response body) while
+    // still letting error messages reach stderr, so `sendUpstreamCurlFailure`
+    // can surface the real failure reason to the client instead of the
+    // generic fallback. `-N` makes curl write each piece of the body as it
+    // arrives rather than in blocks, which event streams depend on.
+    const curlArgs = ['-sS', '-N', '-D', headerFile, ...allArguments];
 
-    const result: AsyncCurlResult = await deps.runCurlAsync(curlArgs, {
-      stdin: body ?? undefined,
-    });
+    const curl = deps.runCurlStreaming(curlArgs, { stdin: body ?? undefined });
+    // A client that goes away has no use for the rest of the response.
+    response.on('close', curl.kill);
 
-    if (result.returncode !== 0) {
-      // Try to read headers in case curl got a response before failing
-      let headerDump: string;
-      try {
-        headerDump = readFileSync(headerFile, 'utf-8');
-      } catch {
-        deps.log(`${method} ${targetUrl} -> 502`);
-        sendUpstreamCurlFailure(response, result);
-        return;
-      }
-
-      if (headerDump.trim() === '') {
-        deps.log(`${method} ${targetUrl} -> 502`);
-        sendUpstreamCurlFailure(response, result);
-        return;
-      }
-
-      // We got headers — forward whatever we have
-      const parsed = parseResponseHeaders(headerDump);
-      forwardResponse(response, parsed, result.stdout);
-      deps.log(`${method} ${targetUrl} -> ${String(parsed.statusCode)}`);
-      return;
-    }
-
-    // Read response headers
-    let headerDump: string;
-    try {
-      headerDump = readFileSync(headerFile, 'utf-8');
-    } catch {
-      deps.log(`${method} ${targetUrl} -> 502`);
-      sendUpstreamCurlFailure(response, result);
-      return;
-    }
-
-    const parsed = parseResponseHeaders(headerDump);
-    const statusCode = parsed.statusCode || 200;
-
-    forwardResponse(response, { statusCode, headers: parsed.headers }, result.stdout);
-    deps.log(`${method} ${targetUrl} -> ${String(statusCode)}`);
+    const outcome = await relayCurlResponse(curl, headerFile, response);
+    deps.log(`${method} ${targetUrl} -> ${outcome}`);
   } finally {
     // Clean up temp files
     try {
