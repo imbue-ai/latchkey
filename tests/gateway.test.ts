@@ -1,3 +1,4 @@
+import { EMPTY_SUCCESSFUL_CURL_RESULT, streamingCurlFrom } from './streamingCurlMock.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { BUILTIN_API_CREDENTIALS_TYPES } from '../src/apiCredentials/serialization.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -17,7 +18,9 @@ import {
   PERMISSIONS_OVERRIDE_HEADER,
 } from '../src/gateway/permissionsOverride.js';
 import { startGateway, type GatewayServer } from '../src/gateway/server.js';
-import type { AsyncCurlResult, CurlResult } from '../src/curl.js';
+import { runStreaming, type AsyncCurlResult, type CurlResult } from '../src/curl.js';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { EncryptedStorage } from '../src/encryptedStorage.js';
 import { ApiCredentialStore } from '../src/apiCredentials/store.js';
 import { Config } from '../src/config.js';
@@ -204,6 +207,14 @@ describe('gateway server', () => {
   let mockCurlHeaderDump: string;
   let mockPermissionResult: boolean;
 
+  /** Write the response head where curl's `-D` flag asks for it. */
+  function writeHeaderDump(curlArguments: readonly string[], headerDump: string): void {
+    const dashDIndex = curlArguments.indexOf('-D');
+    if (dashDIndex !== -1 && dashDIndex + 1 < curlArguments.length) {
+      writeFileSync(curlArguments[dashDIndex + 1]!, headerDump);
+    }
+  }
+
   const mockSlackService: Service = createMockService({
     info: 'Test Slack service.',
     getSession: undefined,
@@ -254,22 +265,11 @@ describe('gateway server', () => {
       registry: new ServiceRegistry(services),
       config: createMockConfig(configOverrides),
       runCurl: (): CurlResult => ({ returncode: 0, stdout: '', stderr: '' }),
-      runCurlAsync: async (
-        args: readonly string[],
-        options?: { stdin?: Buffer }
-      ): Promise<AsyncCurlResult> => {
+      runCurlStreaming: (args: readonly string[], options?: { stdin?: Buffer }) => {
         capturedCurlArgs = args;
         capturedCurlStdin = options?.stdin;
-
-        // Write mock header dump to the temp file if -D flag is present
-        const dashDIndex = args.indexOf('-D');
-        if (dashDIndex !== -1 && dashDIndex + 1 < args.length) {
-          const headerFile = args[dashDIndex + 1]!;
-          const { writeFileSync } = await import('node:fs');
-          writeFileSync(headerFile, mockCurlHeaderDump);
-        }
-
-        return mockCurlResponse;
+        writeHeaderDump(args, mockCurlHeaderDump);
+        return streamingCurlFrom(mockCurlResponse);
       },
       checkPermission: async (request: Request): Promise<boolean> => {
         capturedPermissionCheckBody = await request.clone().text();
@@ -413,6 +413,47 @@ describe('gateway server', () => {
       // permission check must still see the actual payload.
       expect(capturedPermissionCheckBody).toBe(requestBody);
       expect(capturedPermissionCheckBody).not.toBe('@-');
+    });
+
+    function bodyInPieces(pieces: readonly string[]): ReadableStream<Uint8Array> {
+      const remaining = pieces.map((piece) => new TextEncoder().encode(piece));
+      return new ReadableStream<Uint8Array>({
+        pull(controller) {
+          const next = remaining.shift();
+          if (next === undefined) {
+            controller.close();
+          } else {
+            controller.enqueue(next);
+          }
+        },
+      });
+    }
+
+    it('should forward and check a body that arrives without an announced length', async () => {
+      gateway = await createTestGateway();
+
+      const response = await fetch('/gateway/https://slack.com/api/chat.postMessage', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bodyInPieces(['{"channel":"C01",', '"text":"hello"}']),
+        duplex: 'half',
+      });
+
+      expect(response.status).toBe(200);
+      expect(capturedCurlStdin?.toString()).toBe('{"channel":"C01","text":"hello"}');
+      expect(capturedPermissionCheckBody).toBe('{"channel":"C01","text":"hello"}');
+    });
+
+    it('should return 413 for an oversized body without an announced length', async () => {
+      gateway = await createTestGateway({}, {}, { maxBodySize: 10 });
+
+      const response = await fetch('/gateway/https://slack.com/api/chat.postMessage', {
+        method: 'POST',
+        body: bodyInPieces(['x'.repeat(100)]),
+        duplex: 'half',
+      });
+
+      expect(response.status).toBe(413);
     });
 
     it('should sign the real body with AWS SigV4 rather than the @- placeholder', async () => {
@@ -756,9 +797,9 @@ describe('gateway server', () => {
           },
         },
         {
-          runCurlAsync: (args: readonly string[]): Promise<AsyncCurlResult> => {
+          runCurlStreaming: (args: readonly string[]) => {
             capturedCurlArgs = args;
-            return Promise.resolve(mockCurlResponse);
+            return streamingCurlFrom(mockCurlResponse);
           },
         }
       );
@@ -787,9 +828,9 @@ describe('gateway server', () => {
           },
         },
         {
-          runCurlAsync: (args: readonly string[]): Promise<AsyncCurlResult> => {
+          runCurlStreaming: (args: readonly string[]) => {
             capturedCurlArgs = args;
-            return Promise.resolve(mockCurlResponse);
+            return streamingCurlFrom(mockCurlResponse);
           },
         }
       );
@@ -818,6 +859,120 @@ describe('gateway server', () => {
     });
   });
 
+  describe('response streaming (through a real curl)', () => {
+    let upstream: http.Server | undefined;
+
+    async function startUpstream(listener: http.RequestListener): Promise<string> {
+      const server = http.createServer(listener);
+      upstream = server;
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      return `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+    }
+
+    function createStreamingGateway(): Promise<GatewayServer> {
+      return createTestGateway(
+        {},
+        { runCurlStreaming: runStreaming },
+        {},
+        { passthroughUnknown: true }
+      );
+    }
+
+    afterEach(() => {
+      upstream?.closeAllConnections();
+      upstream?.close();
+      upstream = undefined;
+    });
+
+    it('delivers the start of a response while the upstream is still sending', async () => {
+      let finishUpstreamResponse: () => void = () => undefined;
+      const upstreamUrl = await startUpstream((_request, upstreamResponse) => {
+        upstreamResponse.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        upstreamResponse.write('data: first\n\n');
+        finishUpstreamResponse = () => upstreamResponse.end('data: last\n\n');
+      });
+      gateway = await createStreamingGateway();
+
+      const response = await fetch(`/gateway/${upstreamUrl}/events`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('text/event-stream');
+      const reader = response.body!.getReader() as ReadableStreamDefaultReader<Uint8Array>;
+      const decoder = new TextDecoder();
+      const first = await reader.read();
+      expect(decoder.decode(first.value)).toBe('data: first\n\n');
+
+      finishUpstreamResponse();
+      const rest = await reader.read();
+      expect(decoder.decode(rest.value)).toBe('data: last\n\n');
+      expect((await reader.read()).done).toBe(true);
+    });
+
+    it('relays a large response intact', async () => {
+      const payload = Buffer.alloc(8 * 1024 * 1024, 'latchkey');
+      const upstreamUrl = await startUpstream((_request, upstreamResponse) => {
+        upstreamResponse.writeHead(200, { 'Content-Length': String(payload.length) });
+        upstreamResponse.end(payload);
+      });
+      gateway = await createStreamingGateway();
+
+      const response = await fetch(`/gateway/${upstreamUrl}/download`);
+
+      expect(response.headers.get('content-length')).toBe(String(payload.length));
+      const received = Buffer.from(await response.arrayBuffer());
+      expect(received.equals(payload)).toBe(true);
+    });
+
+    it('breaks the connection off when the upstream fails mid-response', async () => {
+      const upstreamUrl = await startUpstream((_request, upstreamResponse) => {
+        upstreamResponse.writeHead(200, { 'Content-Length': '1000' });
+        upstreamResponse.write('partial', () => {
+          upstreamResponse.destroy();
+        });
+      });
+      gateway = await createStreamingGateway();
+
+      const response = await fetch(`/gateway/${upstreamUrl}/download`);
+
+      expect(response.status).toBe(200);
+      await expect(response.arrayBuffer()).rejects.toThrow();
+      expect(logs.some((line) => line.includes('200 (interrupted)'))).toBe(true);
+    });
+
+    it('stops the upstream transfer when the client goes away', async () => {
+      let reportUpstreamConnectionClosed: () => void = () => undefined;
+      const upstreamConnectionClosed = new Promise<void>((resolve) => {
+        reportUpstreamConnectionClosed = resolve;
+      });
+      const upstreamUrl = await startUpstream((_request, upstreamResponse) => {
+        upstreamResponse.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        upstreamResponse.write('data: first\n\n');
+        upstreamResponse.on('close', reportUpstreamConnectionClosed);
+      });
+      gateway = await createStreamingGateway();
+      const abortController = new AbortController();
+      const response = await fetch(`/gateway/${upstreamUrl}/events`, {
+        signal: abortController.signal,
+      });
+      await response.body!.getReader().read();
+
+      abortController.abort();
+
+      await upstreamConnectionClosed;
+    });
+
+    it('answers 502 with the reason when the upstream cannot be reached', async () => {
+      const upstreamUrl = await startUpstream(() => undefined);
+      upstream?.close();
+      gateway = await createStreamingGateway();
+
+      const response = await fetch(`/gateway/${upstreamUrl}/anything`);
+
+      expect(response.status).toBe(502);
+      const body = (await response.json()) as { error: string };
+      expect(body.error).toContain('curl: (7)');
+    });
+  });
+
   describe('concurrent requests', () => {
     it('should handle multiple concurrent requests', async () => {
       let requestCount = 0;
@@ -829,23 +984,18 @@ describe('gateway server', () => {
           },
         },
         {
-          runCurlAsync: async (args: readonly string[]): Promise<AsyncCurlResult> => {
+          runCurlStreaming: (args: readonly string[]) => {
             requestCount++;
-            const dashDIndex = args.indexOf('-D');
-            if (dashDIndex !== -1 && dashDIndex + 1 < args.length) {
-              const { writeFileSync } = await import('node:fs');
-              writeFileSync(
-                args[dashDIndex + 1]!,
-                'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n'
-              );
-            }
+            writeHeaderDump(args, 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n');
+            const stdout = Buffer.from(`response-${String(requestCount)}`);
             // Small delay to ensure concurrency
-            await new Promise((resolve) => setTimeout(resolve, 50));
-            return {
-              returncode: 0,
-              stdout: Buffer.from(`response-${String(requestCount)}`),
-              stderr: '',
-            };
+            return streamingCurlFrom(
+              new Promise((resolve) => {
+                setTimeout(() => {
+                  resolve({ returncode: 0, stdout, stderr: '' });
+                }, 50);
+              })
+            );
           },
         }
       );
@@ -1336,7 +1486,7 @@ describe('gateway CLI command registration', () => {
       apiCredentialsTypes: BUILTIN_API_CREDENTIALS_TYPES,
       config: new Config(() => undefined),
       runCurl: (): CurlResult => ({ returncode: 0, stdout: '', stderr: '' }),
-      runCurlAsync: () => Promise.resolve({ returncode: 0, stdout: Buffer.from(''), stderr: '' }),
+      runCurlStreaming: () => streamingCurlFrom(EMPTY_SUCCESSFUL_CURL_RESULT),
       checkPermission: () => Promise.resolve(true),
       confirm: () => Promise.resolve(true),
       readStdin: () => Promise.resolve(''),

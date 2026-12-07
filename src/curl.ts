@@ -3,6 +3,7 @@
  */
 
 import { spawn, spawnSync, SpawnSyncReturns } from 'node:child_process';
+import { Readable } from 'node:stream';
 import { CurlParseError, parseCurlArgs } from '@imbue-ai/detent';
 import { getConfig } from './config.js';
 import { maybeConceal } from './curlArgumentConcealment.js';
@@ -85,7 +86,7 @@ function defaultDetachedSubprocessRunner(args: readonly string[]): void {
 
 let subprocessRunner: SubprocessRunner = defaultSubprocessRunner;
 /**
- * Result from an async curl execution that captures output as buffers.
+ * Result of a curl run whose whole output was collected in memory.
  */
 export interface AsyncCurlResult {
   readonly returncode: number;
@@ -100,12 +101,14 @@ export interface AsyncCurlResult {
  * and the run resolves with whatever was captured so far.
  */
 export interface AsyncSubprocessOptions {
-  readonly stdin?: Buffer;
   readonly timeout?: number;
 }
 
 /**
- * Type for the async subprocess runner function (captures output, non-blocking).
+ * Runs curl to completion without blocking the event loop and collects its
+ * output. Only for exchanges whose response is known to be small, such as
+ * credential checks and token exchanges; the gateway relays responses with a
+ * {@link StreamingSubprocessRunner} instead.
  */
 export type AsyncSubprocessRunner = (
   args: readonly string[],
@@ -119,7 +122,7 @@ function defaultAsyncSubprocessRunner(
   const concealed = maybeConceal(args);
   return new Promise<AsyncCurlResult>((resolve, reject) => {
     const child = spawn(getConfig().curlCommand, [...concealed.arguments], {
-      stdio: ['pipe', 'pipe', 'pipe', ...concealed.inheritedDescriptors],
+      stdio: ['ignore', 'pipe', 'pipe', ...concealed.inheritedDescriptors],
       ...(options?.timeout !== undefined ? { timeout: options.timeout * 1000 } : {}),
     });
 
@@ -143,15 +146,80 @@ function defaultAsyncSubprocessRunner(
         stderr: stderrChunks.join(''),
       });
     });
+  }).finally(concealed.release);
+}
 
+export interface StreamingCurlCompletion {
+  readonly returncode: number;
+  readonly stderr: string;
+}
+
+/**
+ * A running curl whose standard output is consumed while it is produced,
+ * instead of being collected whole.
+ */
+export interface StreamingCurlProcess {
+  readonly stdout: Readable;
+  /** Settles once curl has exited and its output streams are closed. */
+  readonly completion: Promise<StreamingCurlCompletion>;
+  /** Harmless when curl has already exited. */
+  readonly kill: () => void;
+}
+
+export interface StreamingSubprocessOptions {
+  readonly stdin?: Buffer;
+}
+
+export type StreamingSubprocessRunner = (
+  args: readonly string[],
+  options?: StreamingSubprocessOptions
+) => StreamingCurlProcess;
+
+function defaultStreamingSubprocessRunner(
+  args: readonly string[],
+  options?: StreamingSubprocessOptions
+): StreamingCurlProcess {
+  const concealed = maybeConceal(args);
+  try {
+    const child = spawn(getConfig().curlCommand, [...concealed.arguments], {
+      stdio: ['pipe', 'pipe', 'pipe', ...concealed.inheritedDescriptors],
+    });
+
+    const stderrChunks: string[] = [];
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderrChunks.push(chunk.toString());
+    });
+
+    const completion = new Promise<StreamingCurlCompletion>((resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', (code) => {
+        resolve({ returncode: code ?? 1, stderr: stderrChunks.join('') });
+      });
+    }).finally(concealed.release);
+
+    // curl may exit (or be killed) before it has read the whole request body;
+    // its exit code already tells that story.
+    child.stdin?.on('error', () => undefined);
     if (options?.stdin !== undefined) {
       child.stdin?.write(options.stdin);
     }
     child.stdin?.end();
-  }).finally(concealed.release);
+
+    return {
+      stdout: child.stdout ?? Readable.from([]),
+      completion,
+      kill: () => {
+        child.kill();
+      },
+    };
+  } catch (error) {
+    concealed.release();
+    throw error;
+  }
 }
 
 let detachedSubprocessRunner: DetachedSubprocessRunner = defaultDetachedSubprocessRunner;
+let streamingSubprocessRunner: StreamingSubprocessRunner = defaultStreamingSubprocessRunner;
 let asyncSubprocessRunner: AsyncSubprocessRunner = defaultAsyncSubprocessRunner;
 
 export function setSubprocessRunner(runner: SubprocessRunner): void {
@@ -168,6 +236,14 @@ export function setDetachedSubprocessRunner(runner: DetachedSubprocessRunner): v
 
 export function resetDetachedSubprocessRunner(): void {
   detachedSubprocessRunner = defaultDetachedSubprocessRunner;
+}
+
+export function setStreamingSubprocessRunner(runner: StreamingSubprocessRunner): void {
+  streamingSubprocessRunner = runner;
+}
+
+export function resetStreamingSubprocessRunner(): void {
+  streamingSubprocessRunner = defaultStreamingSubprocessRunner;
 }
 
 export function setAsyncSubprocessRunner(runner: AsyncSubprocessRunner): void {
@@ -194,13 +270,13 @@ export function runDetached(args: readonly string[]): void {
 }
 
 /**
- * Run curl asynchronously with output capture (for gateway proxy use).
+ * Start curl and hand back its output as it is produced (for gateway proxy use).
  */
-export function runAsync(
+export function runStreaming(
   args: readonly string[],
-  options?: AsyncSubprocessOptions
-): Promise<AsyncCurlResult> {
-  return asyncSubprocessRunner(args, options);
+  options?: StreamingSubprocessOptions
+): StreamingCurlProcess {
+  return streamingSubprocessRunner(args, options);
 }
 
 /**

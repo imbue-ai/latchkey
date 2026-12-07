@@ -127,10 +127,20 @@ function buildPermissionCheckRequest(
   // When the real body was supplied out-of-band, rebuild the request so the
   // permission check sees the actual payload instead of the `@-` placeholder.
   if (outOfBandRequestBody !== undefined && outOfBandRequestBody !== null) {
+    // Handed over as a stream because a `Request` copies a buffer it is given
+    // as the body, even if no check ever reads it; a stream hands the same
+    // bytes to whoever does.
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(outOfBandRequestBody);
+        controller.close();
+      },
+    });
     return new Request(parsedRequest.url, {
       method: parsedRequest.method,
       headers: parsedRequest.headers,
-      body: outOfBandRequestBody,
+      body,
+      duplex: 'half',
     });
   }
   return parsedRequest;

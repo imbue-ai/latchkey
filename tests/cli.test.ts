@@ -1,3 +1,4 @@
+import { EMPTY_SUCCESSFUL_CURL_RESULT, streamingCurlFrom } from './streamingCurlMock.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { BUILTIN_API_CREDENTIALS_TYPES } from '../src/apiCredentials/serialization.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
@@ -503,7 +504,7 @@ describe('CLI commands with dependency injection', () => {
         capturedArgs.push(...args);
         return { returncode: 0, stdout: '', stderr: '' };
       },
-      runCurlAsync: () => Promise.resolve({ returncode: 0, stdout: Buffer.from(''), stderr: '' }),
+      runCurlStreaming: () => streamingCurlFrom(EMPTY_SUCCESSFUL_CURL_RESULT),
       checkPermission: () => Promise.resolve(true),
       confirm: () => Promise.resolve(true),
       readStdin: () => Promise.resolve(''),

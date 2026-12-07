@@ -1,3 +1,4 @@
+import { EMPTY_SUCCESSFUL_CURL_RESULT, streamingCurlFrom } from './streamingCurlMock.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BUILTIN_API_CREDENTIALS_TYPES } from '../src/apiCredentials/serialization.js';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -23,7 +24,7 @@ import {
   startExtensions,
   stopExtensions,
 } from '../src/gateway/extensions.js';
-import type { CurlResult, AsyncCurlResult } from '../src/curl.js';
+import type { CurlResult } from '../src/curl.js';
 import { GATEWAY_PASSWORD_HEADER } from '../src/gateway/password.js';
 
 const TEST_ENCRYPTION_KEY = 'dGVzdGtleXRlc3RrZXl0ZXN0a2V5dGVzdGtleXRlc3Q=';
@@ -187,8 +188,7 @@ describe('startExtensions / stopExtensions', () => {
       apiCredentialsTypes: BUILTIN_API_CREDENTIALS_TYPES,
       config: new Config(() => undefined),
       runCurl: (): CurlResult => ({ returncode: 0, stdout: '', stderr: '' }),
-      runCurlAsync: (): Promise<AsyncCurlResult> =>
-        Promise.resolve({ returncode: 0, stdout: Buffer.alloc(0), stderr: '' }),
+      runCurlStreaming: () => streamingCurlFrom(EMPTY_SUCCESSFUL_CURL_RESULT),
       checkPermission: () => Promise.resolve(true),
       confirm: () => Promise.resolve(true),
       readStdin: () => Promise.resolve(''),
@@ -380,8 +380,7 @@ describe('gateway extensions integration', () => {
       apiCredentialsTypes: BUILTIN_API_CREDENTIALS_TYPES,
       config,
       runCurl: (): CurlResult => ({ returncode: 0, stdout: '', stderr: '' }),
-      runCurlAsync: (): Promise<AsyncCurlResult> =>
-        Promise.resolve({ returncode: 0, stdout: Buffer.alloc(0), stderr: '' }),
+      runCurlStreaming: () => streamingCurlFrom(EMPTY_SUCCESSFUL_CURL_RESULT),
       checkPermission: (
         request: Request,
         configPath: string,

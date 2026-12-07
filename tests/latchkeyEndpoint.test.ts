@@ -1,3 +1,4 @@
+import { EMPTY_SUCCESSFUL_CURL_RESULT, streamingCurlFrom } from './streamingCurlMock.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { BUILTIN_API_CREDENTIALS_TYPES } from '../src/apiCredentials/serialization.js';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -267,7 +268,7 @@ describe('/latchkey/ endpoint', () => {
       registry: new ServiceRegistry(services),
       config: createMockConfig(configOverrides),
       runCurl: (): CurlResult => ({ returncode: 0, stdout: '', stderr: '' }),
-      runCurlAsync: () => Promise.resolve({ returncode: 0, stdout: Buffer.from(''), stderr: '' }),
+      runCurlStreaming: () => streamingCurlFrom(EMPTY_SUCCESSFUL_CURL_RESULT),
       checkPermission: () => Promise.resolve(true),
       confirm: () => Promise.resolve(true),
       readStdin: () => Promise.resolve(''),
@@ -506,15 +507,15 @@ describe('/latchkey/ endpoint', () => {
     };
 
     it('reports the injecting service without sending the request', async () => {
-      const runCurlAsync = vi.fn();
-      gateway = await createTestGateway(storedSlackCredentials, { runCurlAsync });
+      const runCurlStreaming = vi.fn();
+      gateway = await createTestGateway(storedSlackCredentials, { runCurlStreaming });
       const response = await postLatchkey(dryRunRequest());
 
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({
         result: { credentialsInjected: true, service: 'slack' },
       });
-      expect(runCurlAsync).not.toHaveBeenCalled();
+      expect(runCurlStreaming).not.toHaveBeenCalled();
     });
 
     it('reports no injection for a passed-through request', async () => {
