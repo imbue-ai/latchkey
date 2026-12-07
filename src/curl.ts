@@ -86,7 +86,7 @@ function defaultDetachedSubprocessRunner(args: readonly string[]): void {
 
 let subprocessRunner: SubprocessRunner = defaultSubprocessRunner;
 /**
- * Result from an async curl execution that captures output as buffers.
+ * Result of a curl run whose whole output was collected in memory.
  */
 export interface AsyncCurlResult {
   readonly returncode: number;
@@ -101,14 +101,14 @@ export interface AsyncCurlResult {
  * and the run resolves with whatever was captured so far.
  */
 export interface AsyncSubprocessOptions {
-  readonly stdin?: Buffer;
   readonly timeout?: number;
 }
 
 /**
- * Type for the async subprocess runner function (captures output, non-blocking).
- * Only for exchanges whose response is known to be small: the whole of it is
- * held in memory.
+ * Runs curl to completion without blocking the event loop and collects its
+ * output. Only for exchanges whose response is known to be small, such as
+ * credential checks and token exchanges; the gateway relays responses with a
+ * {@link StreamingSubprocessRunner} instead.
  */
 export type AsyncSubprocessRunner = (
   args: readonly string[],
@@ -122,7 +122,7 @@ function defaultAsyncSubprocessRunner(
   const concealed = maybeConceal(args);
   return new Promise<AsyncCurlResult>((resolve, reject) => {
     const child = spawn(getConfig().curlCommand, [...concealed.arguments], {
-      stdio: ['pipe', 'pipe', 'pipe', ...concealed.inheritedDescriptors],
+      stdio: ['ignore', 'pipe', 'pipe', ...concealed.inheritedDescriptors],
       ...(options?.timeout !== undefined ? { timeout: options.timeout * 1000 } : {}),
     });
 
@@ -146,11 +146,6 @@ function defaultAsyncSubprocessRunner(
         stderr: stderrChunks.join(''),
       });
     });
-
-    if (options?.stdin !== undefined) {
-      child.stdin?.write(options.stdin);
-    }
-    child.stdin?.end();
   }).finally(concealed.release);
 }
 
