@@ -289,7 +289,13 @@ export class AwsCredentials implements ApiCredentials {
     request.headers.forEach((value, name) => {
       existingHeaders[name] = value;
     });
-    const body = resolveRequestBody(curlArguments, await request.text(), requestBody);
+    // The parsed body is only consulted when the payload was not handed over.
+    const hasOutOfBandBody = requestBody !== undefined && requestBody !== null;
+    const body = resolveRequestBody(
+      curlArguments,
+      hasOutOfBandBody ? '' : await request.text(),
+      requestBody
+    );
 
     const signingHeaders = signAwsRequest(
       request.method,

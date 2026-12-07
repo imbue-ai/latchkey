@@ -243,6 +243,10 @@ export function parseResponseHeaders(headerDump: string): {
 
 /**
  * Read the full request body, enforcing a size limit.
+ *
+ * A body whose length was announced is written straight into one buffer of
+ * that size. Otherwise the pieces have to be collected first and joined at
+ * the end, which briefly takes twice the body's size.
  */
 function readRequestBody(
   request: http.IncomingMessage,
@@ -250,25 +254,32 @@ function readRequestBody(
 ): Promise<Buffer | null> {
   return new Promise((resolve, reject) => {
     const contentLength = request.headers['content-length'];
-    if (contentLength !== undefined) {
-      const size = parseInt(contentLength, 10);
-      if (!isNaN(size) && size > maxBodySize) {
-        reject(new BodyTooLargeError());
-        return;
-      }
+    const announcedSize = contentLength === undefined ? NaN : parseInt(contentLength, 10);
+    if (announcedSize > maxBodySize) {
+      reject(new BodyTooLargeError());
+      return;
     }
 
+    // Node rejects a body that does not match its announced length, so the
+    // preallocated buffer is neither overrun nor left partly filled.
+    const preallocated = announcedSize > 0 ? Buffer.allocUnsafe(announcedSize) : null;
     const chunks: Buffer[] = [];
     let totalSize = 0;
 
     request.on('data', (chunk: Buffer) => {
-      totalSize += chunk.length;
-      if (totalSize > maxBodySize) {
-        request.destroy();
+      if (totalSize + chunk.length > maxBodySize) {
+        // Stop reading, but leave the connection up for the 413 to go out on.
+        request.pause();
+        request.removeAllListeners('data');
         reject(new BodyTooLargeError());
         return;
       }
-      chunks.push(chunk);
+      if (preallocated !== null) {
+        chunk.copy(preallocated, totalSize);
+      } else {
+        chunks.push(chunk);
+      }
+      totalSize += chunk.length;
     });
 
     request.on('end', () => {
@@ -276,7 +287,7 @@ function readRequestBody(
         resolve(null);
         return;
       }
-      resolve(Buffer.concat(chunks));
+      resolve(preallocated ?? (chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks)));
     });
 
     request.on('error', reject);
@@ -459,6 +470,8 @@ export async function handleGatewayRequest(
     if (error instanceof BodyTooLargeError) {
       const method = request.method ?? 'UNKNOWN';
       deps.log(`${method} ${targetUrl} -> 413`);
+      // The rest of the body is never read, so the connection cannot be reused.
+      response.setHeader('Connection', 'close');
       sendErrorResponse(response, 413, error.message);
       return;
     }

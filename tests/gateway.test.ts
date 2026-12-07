@@ -415,6 +415,47 @@ describe('gateway server', () => {
       expect(capturedPermissionCheckBody).not.toBe('@-');
     });
 
+    function bodyInPieces(pieces: readonly string[]): ReadableStream<Uint8Array> {
+      const remaining = pieces.map((piece) => new TextEncoder().encode(piece));
+      return new ReadableStream<Uint8Array>({
+        pull(controller) {
+          const next = remaining.shift();
+          if (next === undefined) {
+            controller.close();
+          } else {
+            controller.enqueue(next);
+          }
+        },
+      });
+    }
+
+    it('should forward and check a body that arrives without an announced length', async () => {
+      gateway = await createTestGateway();
+
+      const response = await fetch('/gateway/https://slack.com/api/chat.postMessage', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bodyInPieces(['{"channel":"C01",', '"text":"hello"}']),
+        duplex: 'half',
+      });
+
+      expect(response.status).toBe(200);
+      expect(capturedCurlStdin?.toString()).toBe('{"channel":"C01","text":"hello"}');
+      expect(capturedPermissionCheckBody).toBe('{"channel":"C01","text":"hello"}');
+    });
+
+    it('should return 413 for an oversized body without an announced length', async () => {
+      gateway = await createTestGateway({}, {}, { maxBodySize: 10 });
+
+      const response = await fetch('/gateway/https://slack.com/api/chat.postMessage', {
+        method: 'POST',
+        body: bodyInPieces(['x'.repeat(100)]),
+        duplex: 'half',
+      });
+
+      expect(response.status).toBe(413);
+    });
+
     it('should sign the real body with AWS SigV4 rather than the @- placeholder', async () => {
       gateway = await createTestGateway(
         {
