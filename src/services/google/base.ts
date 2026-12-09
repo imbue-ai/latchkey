@@ -101,7 +101,7 @@ export class GoogleApiKeyCredentials implements ApiCredentials {
   }
 }
 
-const DEFAULT_TIMEOUT_MS = 12000;
+export const DEFAULT_TIMEOUT_MS = 12000;
 const GOOGLE_TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
 
 /**
@@ -784,12 +784,14 @@ function resolveDefaultScopes(config: GoogleServiceConfig): readonly string[] {
 }
 
 class GoogleServiceSession extends ServiceSession {
+  private readonly googleService: GoogleService;
   private readonly config: GoogleServiceConfig;
   override readonly defaultScopes: readonly string[];
   override readonly additionalScopes: readonly string[];
 
   constructor(service: GoogleService, config: GoogleServiceConfig, appNamePrefix: string) {
     super(service, appNamePrefix);
+    this.googleService = service;
     this.config = config;
     this.defaultScopes = resolveDefaultScopes(config);
     this.additionalScopes = config.additionalScopes ?? [];
@@ -966,6 +968,7 @@ class GoogleServiceSession extends ServiceSession {
     for (const api of this.config.apis) {
       await enableApi(page, projectSlug, api);
     }
+    await this.googleService.configureProject(page, projectSlug, appName);
 
     const { clientId, clientSecret } = await createOAuthClient(
       page,
@@ -1112,6 +1115,15 @@ export abstract class GoogleService extends Service {
   }
 
   protected abstract readonly config: GoogleServiceConfig;
+
+  /**
+   * Any further setup an API needs in the project beyond being enabled, run by
+   * `prepare` on every run after the APIs are enabled. Like the other prepare
+   * steps it has to be idempotent, since a project is reused.
+   */
+  configureProject(_page: Page, _projectSlug: string, _appName: string): Promise<void> {
+    return Promise.resolve();
+  }
 
   /**
    * Google services accept an OAuth client's id/secret — and optionally the
