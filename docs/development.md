@@ -184,6 +184,18 @@ To do that, you can use `scripts/cryptFile.ts`. For example:
 npx tsx scripts/cryptFile.ts decrypt ~/.latchkey/credentials.json.enc
 ```
 
+#### Credential check with a made-up token
+
+A credential check that calls a made-up token `valid` says nothing
+about a real one. After adding a service, make sure its check does not:
+
+```bash
+npx tsx scripts/checkMadeUpCredentials.ts <service_name>
+```
+
+Without a service name it goes through all built-in services. It needs
+no secrets, but it calls the real services.
+
 
 
 ## Environment variables
