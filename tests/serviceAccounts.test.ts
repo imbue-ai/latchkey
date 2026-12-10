@@ -195,6 +195,24 @@ describe('slack', () => {
   });
 });
 
+describe('mailchimp', () => {
+  it('cannot tell when the metadata endpoint does not recognize the credential', async () => {
+    mockCurlOutput(
+      withStatusLine(
+        '{"error":"invalid_token","error_description":"Unable to load login and user"}'
+      )
+    );
+    const status = await MAILCHIMP.checkApiCredentials(BEARER);
+    expect(status).toBe(ApiCredentialStatus.Unknown);
+  });
+
+  it('treats a token the metadata endpoint recognizes as valid', async () => {
+    mockCurlOutput(withStatusLine('{"dc":"us6","login":{"email":"marketer@example.com"}}'));
+    const status = await MAILCHIMP.checkApiCredentials(BEARER);
+    expect(status).toBe(ApiCredentialStatus.Valid);
+  });
+});
+
 describe('sentry', () => {
   it('requires the user field for validity', async () => {
     mockCurlOutput(withStatusLine('{"user":null}'));
