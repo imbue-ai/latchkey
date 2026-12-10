@@ -354,47 +354,20 @@ describe('notion-mcp account determination via the fetch-self MCP tool', () => {
   });
 });
 
-describe('wordpress-com-mcp account determination via the execute tool', () => {
-  const initializeResponse =
-    'HTTP/2 200\r\ncontent-type: application/json\r\nmcp-session-id: session-1\r\n\r\n' +
-    '{"jsonrpc":"2.0","id":1,"result":{}}';
-
-  function profileResponse(profile: unknown): string {
-    const content = [{ type: 'text', text: JSON.stringify(profile) }];
-    return JSON.stringify({ jsonrpc: '2.0', id: 2, result: { content } });
-  }
-
-  function mockSession(profile: unknown): (readonly string[])[] {
-    const calls: (readonly string[])[] = [];
+describe('wordpress-com-mcp account determination via OpenID userinfo', () => {
+  it('uses the e-mail from userinfo', async () => {
+    let observedArguments: readonly string[] = [];
     setAsyncSubprocessRunner((args) => {
-      calls.push(args);
-      const stdout = calls.length === 1 ? initializeResponse : profileResponse(profile);
-      return Promise.resolve({ returncode: 0, stdout: Buffer.from(stdout), stderr: '' });
+      observedArguments = args;
+      const body = '{"sub":"1","email":"jane@example.com","email_verified":true}';
+      return Promise.resolve({ returncode: 0, stdout: Buffer.from(body), stderr: '' });
     });
-    return calls;
-  }
-
-  it('opens a session, then reads the e-mail from the user-profile ability', async () => {
-    const calls = mockSession({ profile: { username: 'jane', email: 'jane@example.com' } });
-    const account = await WORDPRESS_COM_MCP.getAccount(BEARER);
-    expect(account).toBe('jane@example.com');
-    expect(calls).toHaveLength(2);
-    expect(calls[0]).toContain('-i');
-    const profileCall = calls[1] ?? [];
-    expect(profileCall).toContain('Mcp-Session-Id: session-1');
-    expect(JSON.parse(profileCall[profileCall.indexOf('-d') + 1] ?? '{}')).toMatchObject({
-      method: 'tools/call',
-      params: { name: 'execute', arguments: { name: 'wpcom/user-profile' } },
-    });
+    expect(await WORDPRESS_COM_MCP.getAccount(BEARER)).toBe('jane@example.com');
+    expect(observedArguments).toContain('https://public-api.wordpress.com/oauth2-1/userinfo');
   });
 
-  it('falls back to the username when the profile has no e-mail', async () => {
-    mockSession({ profile: { username: 'jane' } });
-    expect(await WORDPRESS_COM_MCP.getAccount(BEARER)).toBe('jane');
-  });
-
-  it('leaves the account undetermined when no session is handed out', async () => {
-    mockCurlOutput('{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"Bad Request"}}');
+  it('leaves the account undetermined when userinfo has no e-mail', async () => {
+    mockCurlOutput('{"error":"invalid_token","error_description":"The access token is invalid."}');
     expect(await WORDPRESS_COM_MCP.getAccount(BEARER)).toBeNull();
   });
 });

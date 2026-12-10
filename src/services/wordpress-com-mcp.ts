@@ -5,45 +5,21 @@
 
 import type { ApiCredentials } from '../apiCredentials/base.js';
 import { fetchAccountFromEndpoint, tryParseJson } from '../apiCredentials/account.js';
-import {
-  buildMcpInitializeCurlArguments,
-  buildMcpRequestCurlArguments,
-  extractMcpToolResultTexts,
-  RemoteMcpService,
-} from './core/remoteMcp.js';
-
-const MCP_ENDPOINT = 'https://public-api.wordpress.com/wpcom/v2/mcp/v1';
-
-function parseSessionId(initializeResponse: string): string | null {
-  return /^mcp-session-id:[ \t]*(\S+)/im.exec(initializeResponse)?.[1] ?? null;
-}
-
-// `wpcom/user-profile` answers `{"profile":{"username":...,"email":...,...}}`.
-function parseAccountFromProfileResponse(responseBody: string): string | null {
-  for (const text of extractMcpToolResultTexts(responseBody)) {
-    const result = tryParseJson(text) as { profile?: { email?: string; username?: string } } | null;
-    const account = result?.profile?.email ?? result?.profile?.username;
-    if (account !== undefined) {
-      return account;
-    }
-  }
-  return null;
-}
+import { RemoteMcpService } from './core/remoteMcp.js';
 
 export class WordPressComMcp extends RemoteMcpService {
   constructor() {
     super({
       name: 'wordpress-com-mcp',
       displayName: 'WordPress.com MCP',
-      mcpEndpoint: MCP_ENDPOINT,
+      mcpEndpoint: 'https://public-api.wordpress.com/wpcom/v2/mcp/v1',
       oauth: {
         authorizationEndpoint: 'https://public-api.wordpress.com/oauth2-1/authorize',
         tokenEndpoint: 'https://public-api.wordpress.com/oauth2-1/token',
         registrationEndpoint: 'https://public-api.wordpress.com/oauth2-1/register',
       },
-      // The scope the official custom-client guide asks for; tool access is set
-      // in the account's MCP settings, not by scopes.
-      scopes: ['auth'],
+      // The custom-client guide asks for `auth`; `openid email` make userinfo return the e-mail.
+      scopes: ['auth', 'openid', 'email'],
       info:
         'https://developer.wordpress.com/docs/mcp/ (overview). ' +
         'https://developer.wordpress.com/docs/mcp/connect-custom-mcp-client/ (requests and headers). ' +
@@ -55,30 +31,11 @@ export class WordPressComMcp extends RemoteMcpService {
     });
   }
 
-  // The server answers 400 without the session id from `initialize`, and
-  // custom clients reach abilities only through its `execute` tool.
-  override async getAccount(apiCredentials: ApiCredentials): Promise<string | null> {
-    const sessionId = await fetchAccountFromEndpoint(
-      apiCredentials,
-      ['-i', ...buildMcpInitializeCurlArguments(MCP_ENDPOINT)],
-      parseSessionId
-    );
-    if (sessionId === null) {
-      return null;
-    }
+  override getAccount(apiCredentials: ApiCredentials): Promise<string | null> {
     return fetchAccountFromEndpoint(
       apiCredentials,
-      [
-        '-H',
-        `Mcp-Session-Id: ${sessionId}`,
-        ...buildMcpRequestCurlArguments(MCP_ENDPOINT, {
-          jsonrpc: '2.0',
-          id: 2,
-          method: 'tools/call',
-          params: { name: 'execute', arguments: { name: 'wpcom/user-profile', input: {} } },
-        }),
-      ],
-      parseAccountFromProfileResponse
+      ['https://public-api.wordpress.com/oauth2-1/userinfo'],
+      (responseBody) => (tryParseJson(responseBody) as { email?: string } | null)?.email ?? null
     );
   }
 }
