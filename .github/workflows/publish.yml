@@ -12,7 +12,7 @@ jobs:
       id-token: write # required for npm trusted publishing + provenance (Sigstore OIDC)
 
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -20,7 +20,7 @@ jobs:
       # setup-node v4 only caches when `cache:` is set, so zizmor's
       # cache-poisoning finding (about v5+ automatic caching) doesn't apply.
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: # zizmor: ignore[cache-poisoning]
           node-version: 24
           registry-url: 'https://registry.npmjs.org'
@@ -46,12 +46,12 @@ jobs:
       contents: write # required to upload assets to the GitHub release
 
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: # zizmor: ignore[cache-poisoning]
           node-version: 24
 
