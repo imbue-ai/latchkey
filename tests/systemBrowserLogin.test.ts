@@ -14,6 +14,7 @@ import { RegisteredService } from '../src/services/core/registered.js';
 import { FASTMAIL } from '../src/services/fastmail.js';
 import { GOOGLE_GMAIL } from '../src/services/google/gmail.js';
 import { NOTION_MCP } from '../src/services/notion-mcp.js';
+import { OPENROUTER } from '../src/services/openrouter.js';
 import { RAMP } from '../src/services/ramp.js';
 import { SLACK } from '../src/services/slack.js';
 import { GITHUB } from '../src/services/github.js';
@@ -216,6 +217,7 @@ describe('ServiceSession.supportsSystemBrowser', () => {
     ['a remote MCP service', NOTION_MCP],
     ['Fastmail', FASTMAIL],
     ['Ramp', RAMP],
+    ['OpenRouter', OPENROUTER],
   ])('is declared by %s, whose login is a loopback OAuth redirect', (_name, service) => {
     expect(service.getSession('Latchkey-').supportsSystemBrowser).toBe(true);
   });
