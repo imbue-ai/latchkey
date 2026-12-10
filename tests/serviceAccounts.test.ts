@@ -27,12 +27,14 @@ import { GITLAB } from '../src/services/gitlab.js';
 import { GOOGLE_GMAIL } from '../src/services/google/gmail.js';
 import { LINEAR } from '../src/services/linear.js';
 import { MAILCHIMP } from '../src/services/mailchimp.js';
+import { MIRO_MCP } from '../src/services/miro-mcp.js';
 import { NOTION } from '../src/services/notion.js';
 import { NOTION_MCP } from '../src/services/notion-mcp.js';
 import { SENTRY } from '../src/services/sentry.js';
 import { SLACK } from '../src/services/slack.js';
 import { STRIPE } from '../src/services/stripe.js';
 import { TELEGRAM } from '../src/services/telegram.js';
+import { WORDPRESS_COM_MCP } from '../src/services/wordpress-com-mcp.js';
 import { ZOOM } from '../src/services/zoom.js';
 
 const BEARER = new AuthorizationBearer('test-token');
@@ -349,5 +351,81 @@ describe('notion-mcp account determination via the fetch-self MCP tool', () => {
     const prepared = new OAuthCredentials('client-id', '');
     const account = await NOTION_MCP.getAccount(prepared);
     expect(account).toBeNull();
+  });
+});
+
+describe('wordpress-com-mcp account determination via the execute tool', () => {
+  const initializeResponse =
+    'HTTP/2 200\r\ncontent-type: application/json\r\nmcp-session-id: session-1\r\n\r\n' +
+    '{"jsonrpc":"2.0","id":1,"result":{}}';
+
+  function profileResponse(profile: unknown): string {
+    const content = [{ type: 'text', text: JSON.stringify(profile) }];
+    return JSON.stringify({ jsonrpc: '2.0', id: 2, result: { content } });
+  }
+
+  function mockSession(profile: unknown): (readonly string[])[] {
+    const calls: (readonly string[])[] = [];
+    setAsyncSubprocessRunner((args) => {
+      calls.push(args);
+      const stdout = calls.length === 1 ? initializeResponse : profileResponse(profile);
+      return Promise.resolve({ returncode: 0, stdout: Buffer.from(stdout), stderr: '' });
+    });
+    return calls;
+  }
+
+  it('opens a session, then reads the e-mail from the user-profile ability', async () => {
+    const calls = mockSession({ profile: { username: 'jane', email: 'jane@example.com' } });
+    const account = await WORDPRESS_COM_MCP.getAccount(BEARER);
+    expect(account).toBe('jane@example.com');
+    expect(calls).toHaveLength(2);
+    const profileCall = calls[1] ?? [];
+    expect(profileCall).toContain('Mcp-Session-Id: session-1');
+    expect(JSON.parse(profileCall[profileCall.indexOf('-d') + 1] ?? '{}')).toMatchObject({
+      method: 'tools/call',
+      params: { name: 'execute', arguments: { name: 'wpcom/user-profile' } },
+    });
+  });
+
+  it('falls back to the username when the profile has no e-mail', async () => {
+    mockSession({ username: 'jane' });
+    expect(await WORDPRESS_COM_MCP.getAccount(BEARER)).toBe('jane');
+  });
+
+  it('leaves the account undetermined when no session is handed out', async () => {
+    mockCurlOutput('{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"Bad Request"}}');
+    expect(await WORDPRESS_COM_MCP.getAccount(BEARER)).toBeNull();
+  });
+});
+
+describe('miro-mcp account determination', () => {
+  it('asks no server for the account, so the login uses the id_token', async () => {
+    let curlCalls = 0;
+    setAsyncSubprocessRunner(() => {
+      curlCalls += 1;
+      return Promise.resolve({ returncode: 0, stdout: Buffer.from(''), stderr: '' });
+    });
+    expect(await MIRO_MCP.getAccount(BEARER)).toBeNull();
+    expect(curlCalls).toBe(0);
+  });
+
+  function tokensWithIdTokenPayload(payload: unknown) {
+    const encodedPayload = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    return {
+      access_token: 'access',
+      expires_in: 3600,
+      token_type: 'Bearer',
+      id_token: `header.${encodedPayload}.signature`,
+    };
+  }
+
+  it('uses the e-mail from the id_token', () => {
+    const tokens = tokensWithIdTokenPayload({ sub: '1', email: 'jane@example.com' });
+    expect(MIRO_MCP.accountFromTokenResponse(tokens)).toBe('jane@example.com');
+  });
+
+  it('falls back to the default account without an id_token', () => {
+    const tokens = { access_token: 'access', expires_in: 3600, token_type: 'Bearer' };
+    expect(MIRO_MCP.accountFromTokenResponse(tokens)).toBe('');
   });
 });

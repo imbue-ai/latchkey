@@ -120,10 +120,10 @@ Latchkey currently offers varying levels of support for the following services:
 Airtable, Any.do, Asana, Atlassian, Attio, AWS, beehiiv, Buildkite, Cal.com, Calendly,
 Canva, Coolify, Discord, Dropbox, Fathom, Figma, Gamma, GitHub,
 GitLab, Gmail, Google Analytics, Google Calendar, Google Docs, Google Drive,
-Google Sheets, Granola, Hugging Face, invideo, Linear, Linktree, Mailchimp,
+Google Sheets, Granola, Hugging Face, invideo, Linear, Linktree, Mailchimp, Miro,
 Neon, Netlify, ngrok, Notion, OpenRouter, Otter.ai, PayPal, Peloton, PostHog,
 Ramp, Readwise, Sentry, Slack, Stripe, Supabase, Tailscale, Telegram, TickTick,
-Todoist, Trello, Umami, Vercel, Webflow, Wix, Yelp, Zoom, and more.
+Todoist, Trello, Umami, Vercel, Webflow, Wix, WordPress.com, Yelp, Zoom, and more.
 
 ### User-registered services
 
