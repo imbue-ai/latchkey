@@ -379,6 +379,7 @@ describe('wordpress-com-mcp account determination via the execute tool', () => {
     const account = await WORDPRESS_COM_MCP.getAccount(BEARER);
     expect(account).toBe('jane@example.com');
     expect(calls).toHaveLength(2);
+    expect(calls[0]).toContain('-i');
     const profileCall = calls[1] ?? [];
     expect(profileCall).toContain('Mcp-Session-Id: session-1');
     expect(JSON.parse(profileCall[profileCall.indexOf('-d') + 1] ?? '{}')).toMatchObject({
@@ -388,7 +389,7 @@ describe('wordpress-com-mcp account determination via the execute tool', () => {
   });
 
   it('falls back to the username when the profile has no e-mail', async () => {
-    mockSession({ username: 'jane' });
+    mockSession({ profile: { username: 'jane' } });
     expect(await WORDPRESS_COM_MCP.getAccount(BEARER)).toBe('jane');
   });
 

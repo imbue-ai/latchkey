@@ -47,8 +47,8 @@ export class MiroMcp extends RemoteMcpService {
     });
   }
 
-  // Only the sign-in's `id_token` carries the e-mail (`user_who_am_i` returns ids only),
-  // so the login falls back to accountFromTokenResponse.
+  // Only the sign-in's `id_token` carries the e-mail (`user_who_am_i` returns ids only), but this
+  // must exist: a login keeps the account its session reports only for services with getAccount.
   override getAccount(_apiCredentials: ApiCredentials): Promise<string | null> {
     return Promise.resolve(null);
   }

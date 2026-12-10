@@ -14,33 +14,16 @@ import {
 
 const MCP_ENDPOINT = 'https://public-api.wordpress.com/wpcom/v2/mcp/v1';
 
-// The profile's nesting is not documented, so the first match at any depth wins.
-function findIdentity(value: unknown, key: 'email' | 'username'): string | null {
-  if (typeof value !== 'object' || value === null) {
-    return null;
-  }
-  const record = value as Record<string, unknown>;
-  if (typeof record[key] === 'string' && record[key] !== '') {
-    return record[key];
-  }
-  for (const nested of Object.values(record)) {
-    const found = findIdentity(nested, key);
-    if (found !== null) {
-      return found;
-    }
-  }
-  return null;
-}
-
 function parseSessionId(initializeResponse: string): string | null {
-  return /^mcp-session-id:\s*(\S+)/im.exec(initializeResponse)?.[1] ?? null;
+  return /^mcp-session-id:[ \t]*(\S+)/im.exec(initializeResponse)?.[1] ?? null;
 }
 
+// `wpcom/user-profile` answers `{"profile":{"username":...,"email":...,...}}`.
 function parseAccountFromProfileResponse(responseBody: string): string | null {
   for (const text of extractMcpToolResultTexts(responseBody)) {
-    const profile = tryParseJson(text);
-    const account = findIdentity(profile, 'email') ?? findIdentity(profile, 'username');
-    if (account !== null) {
+    const result = tryParseJson(text) as { profile?: { email?: string; username?: string } } | null;
+    const account = result?.profile?.email ?? result?.profile?.username;
+    if (account !== undefined) {
       return account;
     }
   }
