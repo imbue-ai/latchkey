@@ -11,7 +11,7 @@ export const TYPEFORM_MCP = new RemoteMcpService({
   name: 'typeform-mcp',
   displayName: 'Typeform MCP',
   mcpEndpoint: 'https://api.typeform.com/mcp',
-  // EU accounts are served from their own host; the same login covers it.
+  // Typeform's host for EU accounts. It accepts the same token as the main one.
   additionalBaseApiUrls: ['https://api.eu.typeform.com/'],
   oauth: {
     authorizationEndpoint: 'https://api.typeform.com/oauth/authorize',
