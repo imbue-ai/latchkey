@@ -577,9 +577,9 @@ latchkey --dry-run curl https://slack.com/api/auth.test
 ## Currently supported services
 
 Latchkey currently offers varying levels of support for the following services:
-Airtable, Any.do, Asana, Atlassian, Attio, AWS, beehiiv, Buildkite, Cal.com, Calendly,
-Canva, Discord, Dropbox, Fathom, Figma, Gamma, GitHub, GitLab, Gmail,
+Airtable, Any.do, Asana, Atlassian, Attio, AWS, beehiiv, Buffer, Buildkite, Cal.com, Calendly,
+Canva, Discord, Dropbox, Fathom, Figma, Fireflies, Gamma, GitHub, GitLab, Gmail,
 Google Analytics, Google Calendar, Google Chat, Google Docs, Google Drive, Google Sheets,
-Granola, invideo, Linear, Linktree, Mailchimp, Neon, Netlify, Notion, Otter.ai,
+Granola, invideo, Jotform, Klaviyo, Linear, Linktree, Mailchimp, Neon, Netlify, Notion, Otter.ai,
 PayPal, Peloton, PostHog, Ramp, Readwise, Sentry, Slack, Stripe, Supabase,
 Telegram, TickTick, Todoist, Trello, Vercel, Webflow, Wix, Yelp, Zoom, and more.
