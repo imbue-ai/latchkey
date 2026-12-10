@@ -29,6 +29,7 @@ import { LINEAR } from '../src/services/linear.js';
 import { MAILCHIMP } from '../src/services/mailchimp.js';
 import { NOTION } from '../src/services/notion.js';
 import { NOTION_MCP } from '../src/services/notion-mcp.js';
+import { PELOTON_MCP } from '../src/services/peloton-mcp.js';
 import { SENTRY } from '../src/services/sentry.js';
 import { SLACK } from '../src/services/slack.js';
 import { STRIPE } from '../src/services/stripe.js';
@@ -210,6 +211,14 @@ describe('mailchimp', () => {
     mockCurlOutput(withStatusLine('{"dc":"us6","login":{"email":"marketer@example.com"}}'));
     const status = await MAILCHIMP.checkApiCredentials(BEARER);
     expect(status).toBe(ApiCredentialStatus.Valid);
+  });
+});
+
+describe('peloton-mcp', () => {
+  it('cannot tell, because the server answers 200 to any token', async () => {
+    mockCurlOutput(withStatusLine('{"jsonrpc":"2.0","id":1,"result":{}}'));
+    const status = await PELOTON_MCP.checkApiCredentials(BEARER);
+    expect(status).toBe(ApiCredentialStatus.Unknown);
   });
 });
 

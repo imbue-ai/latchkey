@@ -5,9 +5,18 @@
  * https://mcp.onepeloton.com/.well-known/oauth-authorization-server.
  */
 
+import { ApiCredentialStatus, type ApiCredentials } from '../apiCredentials/base.js';
 import { RemoteMcpService } from './core/remoteMcp.js';
 
-export const PELOTON_MCP = new RemoteMcpService({
+export class PelotonMcp extends RemoteMcpService {
+  // The server answers `initialize` with or without a token, so the usual
+  // check would call anything valid.
+  override checkApiCredentials(_apiCredentials: ApiCredentials): Promise<ApiCredentialStatus> {
+    return Promise.resolve(ApiCredentialStatus.Unknown);
+  }
+}
+
+export const PELOTON_MCP = new PelotonMcp({
   name: 'peloton-mcp',
   displayName: 'Peloton MCP',
   mcpEndpoint: 'https://mcp.onepeloton.com/mcp',
