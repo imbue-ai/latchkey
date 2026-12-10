@@ -60,9 +60,7 @@ interface FakeBrowser {
   readonly context: BrowserContext;
   /** How many pages were opened, i.e. whether the form was shown. */
   readonly getOpenedPageCount: () => number;
-  /** Whether the form is up and wired to take a submission. */
   readonly isFormReady: () => boolean;
-  /** Submit values the way the form's page does, resolving to what the page is told. */
   readonly submitForm: (values: Record<string, string>) => Promise<unknown>;
   readonly closeBrowser: () => void;
 }
@@ -148,8 +146,7 @@ describe('browser followup failure recovery', () => {
     expect(console.error).not.toHaveBeenCalled();
   });
 
-  // The curl output is that of the credential check: the response body, then
-  // the HTTP status code on the final line.
+  // Curl output of the credential check: the body, then the HTTP status code.
   it.each([
     [
       'the service could not be asked about them',

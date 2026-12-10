@@ -64,7 +64,6 @@ describe('base credential check', () => {
     expect(status).toBe(ApiCredentialStatus.Invalid);
   });
 
-  // None of these say anything about the credentials themselves.
   it.each([
     ['curl could not connect', '\n000'],
     ['the timeout killed curl before it printed anything', ''],

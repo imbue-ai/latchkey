@@ -606,10 +606,7 @@ describe('migrations', () => {
     });
 
     it('should keep credentials when the services cannot be reached', async () => {
-      // Exercises the real registry resolver on a machine without a network:
-      // curl exits with "could not connect", so the credential check's status
-      // line reads 000 and the account request gets an empty body. That says
-      // nothing about the credentials, which must therefore survive.
+      // The real registry resolver, with curl failing as it does without a network.
       setAsyncSubprocessRunner((args: readonly string[]) => {
         const isCredentialCheck = args.includes('-w');
         return Promise.resolve({
@@ -633,7 +630,6 @@ describe('migrations', () => {
         JSON.stringify({ github: githubCredentials, stripe: stripeCredentials })
       );
 
-      // Note: no resolver is injected, so the default registry resolver runs.
       await runMigrations(config, encryptedStorage);
 
       const store = JSON.parse(encryptedStorage.readFile(config.credentialStorePath)!) as {
