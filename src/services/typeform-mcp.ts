@@ -11,7 +11,7 @@ export const TYPEFORM_MCP = new RemoteMcpService({
   name: 'typeform-mcp',
   displayName: 'Typeform MCP',
   mcpEndpoint: 'https://api.typeform.com/mcp',
-  // The EU data center has its own host behind the same authorization server.
+  // EU accounts are served from their own host; the same login covers it.
   additionalBaseApiUrls: ['https://api.eu.typeform.com/'],
   oauth: {
     authorizationEndpoint: 'https://api.typeform.com/oauth/authorize',
@@ -45,5 +45,5 @@ export const TYPEFORM_MCP = new RemoteMcpService({
   info:
     'https://www.typeform.com/developers/mcp/. ' +
     'Call the `accounts-list_accounts` tool first: nearly every other tool needs the account id it returns. ' +
-    'Accounts in the EU data center use https://api.eu.typeform.com/mcp as the endpoint.',
+    'EU accounts use https://api.eu.typeform.com/mcp as the endpoint.',
 });
