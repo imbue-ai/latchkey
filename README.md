@@ -296,7 +296,8 @@ Each entry reports a credentials status of:
 
 - `invalid`
 - `valid`
-- `unknown` (for user-registered services)
+- `unknown` (for user-registered services, and when the service could not
+  be asked: no connection, rate limiting, or a failure on its side)
 
 When it is known that the credentials stop working after some
 date the entry also carries a `validUntil` timestamp. Similarly,

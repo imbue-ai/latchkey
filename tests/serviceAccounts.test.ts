@@ -58,10 +58,22 @@ describe('base credential check', () => {
     expect(status).toBe(ApiCredentialStatus.Valid);
   });
 
-  it('reports invalid credentials on non-200 responses', async () => {
+  it('reports invalid credentials when the service turns them down', async () => {
     mockCurlOutput(withStatusLine('{"message":"Bad credentials"}', '401'));
     const status = await GITHUB.checkApiCredentials(BEARER);
     expect(status).toBe(ApiCredentialStatus.Invalid);
+  });
+
+  // None of these say anything about the credentials themselves.
+  it.each([
+    ['curl could not connect', '\n000'],
+    ['the timeout killed curl before it printed anything', ''],
+    ['the service rate limited the request', withStatusLine('{"message":"Slow down"}', '429')],
+    ['the service failed on its side', withStatusLine('Service Unavailable', '503')],
+  ])('reports unknown status when %s', async (_situation, stdout) => {
+    mockCurlOutput(stdout);
+    const status = await GITHUB.checkApiCredentials(BEARER);
+    expect(status).toBe(ApiCredentialStatus.Unknown);
   });
 
   it('reports missing credentials when injection fails', async () => {
@@ -180,6 +192,12 @@ describe('slack', () => {
     mockCurlOutput(withStatusLine('{"ok":false,"error":"invalid_auth"}'));
     const status = await SLACK.checkApiCredentials(BEARER);
     expect(status).toBe(ApiCredentialStatus.Invalid);
+  });
+
+  it('does not blame the credentials for a rate limited check', async () => {
+    mockCurlOutput(withStatusLine('{"ok":false,"error":"ratelimited"}', '429'));
+    const status = await SLACK.checkApiCredentials(BEARER);
+    expect(status).toBe(ApiCredentialStatus.Unknown);
   });
 
   it('treats ok:true as valid', async () => {
