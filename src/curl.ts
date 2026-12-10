@@ -81,6 +81,9 @@ function defaultDetachedSubprocessRunner(args: readonly string[]): void {
     // A detached child gets its own console window on Windows; keep it hidden.
     windowsHide: true,
   });
+  // Nobody waits for this process, so a failure to start it (for example a curl that is not
+  // executable) must not surface as an uncaught 'error' event and take the program down.
+  child.on('error', () => undefined);
   child.unref();
 }
 
