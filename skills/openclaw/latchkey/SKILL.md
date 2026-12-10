@@ -118,11 +118,11 @@ in the key means "unknown account".
 
 Latchkey currently offers varying levels of support for the following services:
 Airtable, Any.do, Asana, Atlassian, Attio, AWS, beehiiv, Buildkite, Cal.com, Calendly,
-Canva, Coolify, Discord, Dropbox, Fathom, Figma, Gamma, GitHub,
+Canva, ClickUp, Cloudflare, Coolify, Discord, Dropbox, Fathom, Figma, Gamma, GitHub,
 GitLab, Gmail, Google Analytics, Google Calendar, Google Docs, Google Drive,
-Google Sheets, Granola, Hugging Face, invideo, Linear, Linktree, Mailchimp,
+Google Sheets, Granola, Hugging Face, Intercom, invideo, Linear, Linktree, Mailchimp,
 Neon, Netlify, ngrok, Notion, OpenRouter, Otter.ai, PayPal, Peloton, PostHog,
-Ramp, Readwise, Sentry, Slack, Stripe, Supabase, Tailscale, Telegram, TickTick,
+Ramp, Readwise, Sentry, Slack, Stripe, Supabase, Superhuman Docs, Tailscale, Telegram, TickTick,
 Todoist, Trello, Umami, Vercel, Webflow, Wix, Yelp, Zoom, and more.
 
 ### User-registered services
