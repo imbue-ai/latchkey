@@ -62,7 +62,9 @@ export function parseMcpTools(responseBody: string): readonly McpTool[] {
       error.success ? error.data.error.message : 'its answer holds no tool list.'
     );
   }
-  // Servers rarely page their tools, so further pages are not followed.
+  // A list that goes on over more pages is refused, not followed. Servers
+  // rarely page their tools (the SDKs return them all at once by default), so
+  // following pages is left out until a server needs it.
   if (parsed.data.result.nextCursor) {
     throw new McpToolListError('it lists its tools over several pages.');
   }
