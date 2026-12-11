@@ -17,7 +17,7 @@
  * registered the service, as the parameters of the `cookie-capture` login flow.
  */
 
-import type { Cookie, Page, Response } from 'playwright';
+import type { Page, Response } from 'playwright';
 import { z } from 'zod';
 import {
   type ApiCredentials,
@@ -211,6 +211,10 @@ function buildCookieCredentials(cookies: readonly CookiePair[]): ApiCredentials 
   return new RawCurlCredentials(['-H', `Cookie: ${formatCookieHeaderValue(cookies)}`]);
 }
 
+function quoteCookieKeys(cookieKeys: readonly string[]): string {
+  return cookieKeys.map((cookieKey) => `'${cookieKey}'`).join(', ');
+}
+
 function setCookieHeaderValues(headers: readonly { name: string; value: string }[]): string[] {
   return headers
     .filter((header) => header.name.toLowerCase() === 'set-cookie')
@@ -244,7 +248,12 @@ class CookieCaptureSession extends CaptureSession {
     cookieUrl: URL,
     cookieKeys: readonly string[]
   ) {
-    super(service, appNamePrefix, cookieUrl);
+    super(
+      service,
+      appNamePrefix,
+      cookieUrl,
+      `the ${cookieKeys.length === 1 ? 'cookie' : 'cookies'} ${quoteCookieKeys(cookieKeys)}`
+    );
     this.jar = new CookieJar(cookieUrl);
     this.cookieUrl = cookieUrl;
     this.cookieKeys = cookieKeys;
@@ -261,6 +270,14 @@ class CookieCaptureSession extends CaptureSession {
     return buildCookieCredentials(this.jar.cookiesNamed(this.cookieKeys));
   }
 
+  /** The cookies the browser would send to the cookie URL. */
+  private async readBrowserCookies(page: Page): Promise<readonly CookiePair[]> {
+    const browserCookies = await page.context().cookies(this.cookieUrl.href);
+    return browserCookies
+      .filter((cookie) => cookie.value !== '')
+      .map(({ name, value }) => ({ name, value }));
+  }
+
   /**
    * Take the cookies the browser already holds, for a session that was signed
    * in before the login started and so never has them set again.
@@ -275,36 +292,32 @@ class CookieCaptureSession extends CaptureSession {
    * `Set-Cookie` of this login, deletions included, and only holds cookies
    * that apply to the cookie URL — the same rules the jar follows.
    */
-  override async whileWaitingForLogin(page: Page): Promise<void> {
+  protected override async lookForCredentials(page: Page): Promise<ApiCredentials | null> {
     if (
       this.apiCredentials !== null ||
       Date.now() - this.lastExistingCookieCheckAt < EXISTING_COOKIE_CHECK_INTERVAL_MS ||
       !this.hasLeftLoginPageForService(page)
     ) {
-      return;
+      return null;
     }
     this.lastExistingCookieCheckAt = Date.now();
 
-    let browserCookies: readonly Cookie[];
+    let browserCookies: readonly CookiePair[];
     try {
-      browserCookies = await page.context().cookies(this.cookieUrl.href);
+      browserCookies = await this.readBrowserCookies(page);
     } catch {
       // The browser is going away; the wait loop notices that by itself.
-      return;
+      return null;
     }
-    const namedCookies = browserCookies.filter(
-      (cookie) => this.cookieKeys.includes(cookie.name) && cookie.value !== ''
-    );
+    const namedCookies = browserCookies.filter((cookie) => this.cookieKeys.includes(cookie.name));
     if (
       !this.cookieKeys.every((cookieKey) =>
         namedCookies.some((cookie) => cookie.name === cookieKey)
       )
     ) {
-      return;
+      return null;
     }
-    const credentials = buildCookieCredentials(
-      namedCookies.map(({ name, value }) => ({ name, value }))
-    );
+    const credentials = buildCookieCredentials(namedCookies);
 
     // A service that can check credentials gets to turn down a stale session
     // the page did not give away. Most cannot, and say Unknown.
@@ -312,14 +325,15 @@ class CookieCaptureSession extends CaptureSession {
     try {
       status = await this.service.checkApiCredentials(credentials);
     } catch {
-      return;
+      return null;
     }
-    if (status === ApiCredentialStatus.Invalid) {
-      return;
-    }
+    return status === ApiCredentialStatus.Invalid ? null : credentials;
+  }
 
-    // A response may have completed the login while this was being read.
-    this.apiCredentials ??= credentials;
+  /** The session cookie is among the browser's, if not under the registered name. */
+  protected override async findOtherPageCredentials(page: Page): Promise<ApiCredentials | null> {
+    const cookies = await this.readBrowserCookies(page);
+    return cookies.length === 0 ? null : buildCookieCredentials(cookies);
   }
 }
 
@@ -348,6 +362,12 @@ export class CookieCaptureLoginFlow implements LoginFlow {
     'target is taken to be the login page under another address, so a login URL',
     'that moves to another host, such as "www", works as well.',
     '',
+    'When the cookies do not turn up, the browser offers an "I\'m signed in!"',
+    'button after a while. Pressing it stores the Authorization header the page',
+    'itself sends to the base API URL, or else every cookie that applies to the',
+    'cookie URL. Closing the browser instead reports which cookies the login was',
+    'waiting for.',
+    '',
     'Example:',
     '  $ latchkey services register my-intranet \\',
     '      --base-api-url="https://intranet.example.com/api/" \\',
@@ -365,7 +385,7 @@ export class CookieCaptureLoginFlow implements LoginFlow {
   }
 
   describe(loginUrl: string): string {
-    const quotedKeys = this.params.cookieKeys.map((cookieKey) => `'${cookieKey}'`).join(', ');
+    const quotedKeys = quoteCookieKeys(this.params.cookieKeys);
     return (
       `\`latchkey auth browser\` opens ${loginUrl} and stores the ${quotedKeys} ` +
       `cookies of ${this.params.cookieUrl ?? loginUrl} as the credentials once they are set.`

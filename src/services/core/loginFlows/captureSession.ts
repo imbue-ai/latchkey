@@ -1,10 +1,47 @@
 /**
  * What the capture login flows share: telling whether the browser has moved
- * past the login page.
+ * past the login page, and what happens when it has and nothing turns up.
  */
 
 import type { Page, Response } from 'playwright';
-import { type Service, SimpleServiceSession } from '../base.js';
+import { type ApiCredentials, AuthorizationBare } from '../../../apiCredentials/base.js';
+import { showLoginNotice } from '../../../playwrightUtils.js';
+import {
+  doesServiceMatchUrl,
+  LoginCancelledError,
+  LoginFailedError,
+  type LoginResult,
+  type Service,
+  SimpleServiceSession,
+} from '../base.js';
+
+export class CredentialsNeverFoundError extends LoginFailedError {
+  constructor(serviceDisplayName: string, soughtCredential: string) {
+    super(
+      `Login failed: the browser was closed with ${serviceDisplayName} past its login page ` +
+        `and ${soughtCredential} still not found. If the sign-in was complete, the ` +
+        "service's --login-flow-params are wrong."
+    );
+    this.name = 'CredentialsNeverFoundError';
+  }
+}
+
+export class PageCredentialsNotFoundError extends LoginFailedError {
+  constructor(serviceDisplayName: string, soughtCredential: string) {
+    super(
+      `Login failed: ${soughtCredential} was not found for ${serviceDisplayName}, and nothing ` +
+        'could be stored in its place: the page sent no Authorization header to the base API ' +
+        "URL. The service's --login-flow-params or --base-api-url are probably wrong."
+    );
+    this.name = 'PageCredentialsNotFoundError';
+  }
+}
+
+/** How long the browser may be past the login page before the user is asked. */
+const NOTHING_FOUND_NOTICE_DELAY_MS = 20_000;
+
+const NOTHING_FOUND_NOTICE = 'Latchkey is waiting for you to sign in.';
+const SIGNED_IN_BUTTON_LABEL = "I'm signed in!";
 
 /** Identity of a page for telling the login page apart: origin and path. */
 function pageIdentity(url: URL): string {
@@ -36,23 +73,43 @@ async function permanentRedirectTarget(response: Response, responseUrl: URL): Pr
   }
 }
 
+/**
+ * A login that waits for a credential the registration named. A wrong name
+ * never turns up, so after a while the user gets to say they are signed in,
+ * and the login stores what the page itself authorizes its requests with.
+ */
 export abstract class CaptureSession extends SimpleServiceSession {
   private readonly credentialUrl: URL;
+  private readonly soughtCredential: string;
   /**
    * The login page under every URL it is known by: the registered login URL,
    * and wherever that permanently redirects to.
    */
   private loginPageUrls: readonly URL[];
+  private leftLoginPageAt: number | null = null;
+  /** The Authorization header of the page's latest request the service took. */
+  private pageAuthorizationCredentials: ApiCredentials | null = null;
 
   /**
    * @param credentialUrl - Where the credential lives: with the login page, it
    *   says which origins are the service.
+   * @param soughtCredential - What the login looks for, as a failure names it,
+   *   e.g. "the cookie 'sessionid'".
    */
-  constructor(service: Service, appNamePrefix: string, credentialUrl: URL) {
+  constructor(
+    service: Service,
+    appNamePrefix: string,
+    credentialUrl: URL,
+    soughtCredential: string
+  ) {
     super(service, appNamePrefix);
     this.credentialUrl = credentialUrl;
+    this.soughtCredential = soughtCredential;
     this.loginPageUrls = [new URL(service.loginUrl)];
   }
+
+  /** The flow's own way of getting the credential, run between polls. */
+  protected abstract lookForCredentials(page: Page): Promise<ApiCredentials | null>;
 
   private isLoginPage(url: URL): boolean {
     return this.loginPageUrls.some(
@@ -82,9 +139,24 @@ export abstract class CaptureSession extends SimpleServiceSession {
     }
   }
 
+  private async rememberPageAuthorization(response: Response): Promise<void> {
+    try {
+      if (!response.ok() || !doesServiceMatchUrl(this.service, response.url())) {
+        return;
+      }
+      const authorizationHeader = await response.request().headerValue('authorization');
+      if (authorizationHeader !== null && authorizationHeader !== '') {
+        this.pageAuthorizationCredentials = new AuthorizationBare(authorizationHeader);
+      }
+    } catch {
+      // Not a response whose request can be read.
+    }
+  }
+
   override async onResponse(response: Response): Promise<void> {
     await this.rememberLoginPageRedirect(response);
     await super.onResponse(response);
+    await this.rememberPageAuthorization(response);
   }
 
   /**
@@ -110,5 +182,69 @@ export abstract class CaptureSession extends SimpleServiceSession {
       this.credentialUrl.origin,
     ];
     return serviceOrigins.includes(pageUrl.origin) && !this.isLoginPage(pageUrl);
+  }
+
+  private hasFoundNothingForLong(): boolean {
+    return (
+      this.leftLoginPageAt !== null &&
+      Date.now() - this.leftLoginPageAt >= NOTHING_FOUND_NOTICE_DELAY_MS
+    );
+  }
+
+  /**
+   * Show the notice and say whether the user pressed its button. A finished
+   * sign-in looks the same as one with a second step to go, so it is theirs
+   * to say.
+   */
+  private async askWhetherSignedIn(page: Page): Promise<boolean> {
+    try {
+      return await showLoginNotice(page, NOTHING_FOUND_NOTICE, SIGNED_IN_BUTTON_LABEL);
+    } catch {
+      // The page is navigating or going away; the next poll tries again.
+      return false;
+    }
+  }
+
+  /**
+   * What a flow can store from the signed-in page when its requests carry no
+   * Authorization header. Nothing, unless the flow says otherwise.
+   */
+  protected findOtherPageCredentials(_page: Page): Promise<ApiCredentials | null> {
+    return Promise.resolve(null);
+  }
+
+  override async whileWaitingForLogin(page: Page): Promise<void> {
+    const foundCredentials = await this.lookForCredentials(page);
+    // Here and below, a response may have completed the login meanwhile.
+    this.apiCredentials ??= foundCredentials;
+    this.leftLoginPageAt = this.hasLeftLoginPageForService(page)
+      ? (this.leftLoginPageAt ?? Date.now())
+      : null;
+    if (
+      this.apiCredentials !== null ||
+      !this.hasFoundNothingForLong() ||
+      !(await this.askWhetherSignedIn(page))
+    ) {
+      return;
+    }
+    const pageCredentials =
+      this.pageAuthorizationCredentials ?? (await this.findOtherPageCredentials(page));
+    this.apiCredentials ??= pageCredentials;
+    if (this.apiCredentials === null) {
+      throw new PageCredentialsNotFoundError(this.service.displayName, this.soughtCredential);
+    }
+  }
+
+  override async login(
+    ...parameters: Parameters<SimpleServiceSession['login']>
+  ): Promise<LoginResult> {
+    try {
+      return await super.login(...parameters);
+    } catch (error: unknown) {
+      if (error instanceof LoginCancelledError && this.hasFoundNothingForLong()) {
+        throw new CredentialsNeverFoundError(this.service.displayName, this.soughtCredential);
+      }
+      throw error;
+    }
   }
 }
