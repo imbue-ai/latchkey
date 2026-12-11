@@ -492,12 +492,13 @@ export class RemoteMcpSession extends ServiceSession {
   ): Promise<ClientRegistrationResponse> {
     const { registrationEndpoint } = this.connection.oauth;
     if (oldCredentials instanceof OAuthCredentials && oldCredentials.clientId) {
-      // A client registered by an earlier login is tied to that login's local
-      // port, and each login gets a new port. Some servers (e.g. Buildkite)
-      // refuse a redirect URI on another port, so such a client is replaced.
-      const isFromEarlierLoopbackLogin =
+      // A token means the credentials come from an earlier login, and no
+      // prepared redirect URI means that login registered the client for its
+      // own local port. This login has a new port, which some servers (e.g.
+      // Buildkite) refuse for that client, so the client is replaced.
+      const isRegisteredForAnotherPort =
         oldCredentials.accessToken !== undefined && oldCredentials.redirectUri === undefined;
-      if (!isFromEarlierLoopbackLogin || registrationEndpoint === undefined) {
+      if (!isRegisteredForAnotherPort || registrationEndpoint === undefined) {
         return { client_id: oldCredentials.clientId, client_secret: oldCredentials.clientSecret };
       }
     }
