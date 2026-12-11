@@ -1,0 +1,42 @@
+/**
+ * Buffer MCP service: Buffer's remote MCP server for social media posts,
+ * ideas and channel insights. Endpoints and scopes come from
+ * https://mcp.buffer.com/.well-known/oauth-protected-resource/mcp and
+ * https://auth.buffer.com/.well-known/oauth-authorization-server.
+ */
+
+import { RemoteMcpService } from './core/remoteMcp.js';
+
+export const BUFFER_MCP = new RemoteMcpService({
+  name: 'buffer-mcp',
+  displayName: 'Buffer MCP',
+  mcpEndpoint: 'https://mcp.buffer.com/mcp',
+  oauth: {
+    authorizationEndpoint: 'https://auth.buffer.com/auth',
+    tokenEndpoint: 'https://auth.buffer.com/token',
+    registrationEndpoint: 'https://auth.buffer.com/reg',
+  },
+  // The scopes the server lists, plus the one for a refresh token.
+  scopes: [
+    'offline_access',
+    'posts:read',
+    'posts:write',
+    'ideas:read',
+    'ideas:write',
+    'account:read',
+    'account:write',
+    'insights:read',
+    'engagements:read',
+    'engagements:write',
+    'snippets:read',
+    'snippets:write',
+    'channels:write',
+    'notes:read',
+    'notes:write',
+    'assets:read',
+    'assets:write',
+  ],
+  info:
+    'Buffer publishes no developer documentation for this server; discover the tools and their input schemas ' +
+    'with a `tools/list` JSON-RPC call to the MCP endpoint.',
+});
