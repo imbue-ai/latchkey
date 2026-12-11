@@ -16,6 +16,7 @@ import {
 } from '../src/oauthUtils.js';
 import { AuthorizationBearer, OAuthCredentials } from '../src/apiCredentials/base.js';
 import * as curl from '../src/curl.js';
+import { LoginCancelledError } from '../src/services/core/base.js';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -172,6 +173,22 @@ describe('startOAuthCallbackServer', () => {
     );
     expect(genuine.status).toBe(200);
     await expect(codePromise).resolves.toBe('abc123');
+  });
+
+  it('leaves no unhandled rejection when nobody waits for the code', async () => {
+    const unhandledRejections: unknown[] = [];
+    const recordRejection = (reason: unknown) => unhandledRejections.push(reason);
+    process.on('unhandledRejection', recordRejection);
+    const abortController = new AbortController();
+
+    const { codePromise } = await startOAuthCallbackServer(abortController.signal);
+    abortController.abort();
+    // Node reports an unhandled rejection once the current task has finished.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    process.off('unhandledRejection', recordRejection);
+
+    expect(unhandledRejections).toEqual([]);
+    await expect(codePromise).rejects.toBeInstanceOf(LoginCancelledError);
   });
 });
 
