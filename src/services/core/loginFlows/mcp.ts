@@ -104,9 +104,11 @@ export class McpLoginFlow implements LoginFlow {
 
   readonly baseApiUrl: string;
   readonly credentialCheckCurlArguments: readonly string[];
+  readonly mcpEndpoint: string;
 
   constructor(rawParams: unknown) {
     this.params = parseLoginFlowParams(McpLoginFlow, rawParams);
+    this.mcpEndpoint = this.params.mcpEndpoint;
     this.baseApiUrl = baseApiUrlOfMcpEndpoint(this.params.mcpEndpoint);
     this.credentialCheckCurlArguments = buildMcpInitializeCurlArguments(this.params.mcpEndpoint);
   }

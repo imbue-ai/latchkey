@@ -377,6 +377,11 @@ export abstract class Service {
   abstract readonly credentialCheckCurlArguments: readonly string[];
 
   /**
+   * The URL that JSON-RPC messages are POSTed to, when the service is an MCP server.
+   */
+  readonly mcpEndpoint?: string;
+
+  /**
    * Optionally transform the stored credentials before they are injected into a
    * curl call, based on the request URL. Services can override this to use a
    * different credential form for different kinds of URLs (e.g. API access vs.

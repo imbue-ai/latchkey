@@ -715,6 +715,7 @@ export class RemoteMcpService extends Service {
   readonly loginUrl: string;
   readonly info: string;
   readonly credentialCheckCurlArguments: readonly string[];
+  override readonly mcpEndpoint: string;
 
   constructor(definition: RemoteMcpServiceDefinition) {
     super();
@@ -728,6 +729,7 @@ export class RemoteMcpService extends Service {
     this.loginUrl = definition.oauth.authorizationEndpoint;
     this.info = definition.info;
     this.credentialCheckCurlArguments = buildMcpInitializeCurlArguments(definition.mcpEndpoint);
+    this.mcpEndpoint = definition.mcpEndpoint;
   }
 
   setCredentialsExample(serviceName: string): string {

@@ -9,8 +9,9 @@
 import { DEFAULT_ACCOUNT, formatAccount } from './apiCredentials/account.js';
 import { ApiCredentialStatus, type ApiCredentials } from './apiCredentials/base.js';
 import type { ApiCredentialStore } from './apiCredentials/store.js';
-import { getCredentialStatus } from './apiCredentials/utils.js';
+import { getCredentialStatus, maybeRefreshCredentials } from './apiCredentials/utils.js';
 import type { Config } from './config.js';
+import { CredentialsExpiredError, NoCredentialsForServiceError } from './curlInjection.js';
 import { loadBrowserConfig } from './configDataStore.js';
 import type { EncryptedStorage } from './encryptedStorage.js';
 import { CodedError, ErrorCodes } from './errorMessages.js';
@@ -32,6 +33,7 @@ import {
   type ServiceSession,
   SystemBrowserLoginNotSupportedError,
 } from './services/core/base.js';
+import { buildMcpPermissionSchemas, fetchMcpTools } from './services/core/mcpPermissionSchemas.js';
 import { RegisteredService } from './services/core/registered.js';
 import type { Service } from './services/index.js';
 
@@ -45,6 +47,15 @@ export class UnknownServiceError extends Error {
       `Unknown service: ${serviceName}. Use 'latchkey services list' to see available services.`
     );
     this.name = 'UnknownServiceError';
+  }
+}
+
+export class NotAnMcpServiceError extends Error {
+  constructor(serviceName: string) {
+    super(
+      `Service '${serviceName}' is not an MCP server, so no permission schemas can be generated for it.`
+    );
+    this.name = 'NotAnMcpServiceError';
   }
 }
 
@@ -413,6 +424,48 @@ export async function servicesInfo(
     setCredentialsExample: service.setCredentialsExample(serviceName),
     developerNotes: service.info,
   };
+}
+
+/** A permissions config holding the generated schemas, ready to be included by another one. */
+export interface ServicesPermissionSchemasResult {
+  readonly schemas: Record<string, object>;
+}
+
+/**
+ * Generate permission schemas for an MCP service from the tools its server
+ * lists, using the stored credentials of the given account.
+ */
+export async function servicesPermissionSchemas(
+  registry: ServiceRegistry,
+  apiCredentialStore: ApiCredentialStore,
+  config: Config,
+  serviceName: string,
+  account?: string
+): Promise<ServicesPermissionSchemasResult> {
+  const service = lookupService(registry, serviceName);
+  const mcpEndpoint = service.mcpEndpoint;
+  if (mcpEndpoint === undefined) {
+    throw new NotAnMcpServiceError(serviceName);
+  }
+  const storedCredentials = apiCredentialStore.get(serviceName, account);
+  if (storedCredentials === null) {
+    throw new NoCredentialsForServiceError(serviceName, account);
+  }
+  const apiCredentials = await maybeRefreshCredentials(
+    service,
+    storedCredentials,
+    apiCredentialStore,
+    config.credentialsRefreshDisabled,
+    account
+  );
+  if (apiCredentials.isExpired() === true) {
+    throw new CredentialsExpiredError(serviceName, account);
+  }
+  const tools = await fetchMcpTools(
+    service.adjustCredentials?.(apiCredentials, mcpEndpoint) ?? apiCredentials,
+    mcpEndpoint
+  );
+  return { schemas: buildMcpPermissionSchemas(serviceName, mcpEndpoint, tools) };
 }
 
 export async function authList(

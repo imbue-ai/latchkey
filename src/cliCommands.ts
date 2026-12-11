@@ -122,6 +122,7 @@ import {
 import {
   servicesList,
   servicesInfo,
+  servicesPermissionSchemas,
   authList,
   authBrowser,
   authBrowserPrepare,
@@ -129,8 +130,13 @@ import {
   UnknownServiceError,
   AccountNotFoundError,
   BrowserNotConfiguredError,
+  NotAnMcpServiceError,
   PreparationRequiredError,
 } from './sharedOperations.js';
+import {
+  McpToolListError,
+  McpToolMarksInsufficientError,
+} from './services/core/mcpPermissionSchemas.js';
 import { VERSION } from './version.js';
 
 /**
@@ -504,8 +510,9 @@ export function registerCommands(program: Command, deps: CliDependencies): void 
   program.option(
     '--account <account>',
     "Account (e.g. an e-mail) whose credentials to use. Supported by 'curl', " +
-      "'auth set', 'auth set-nocurl', 'auth clear', 'auth browser', and " +
-      "'auth re-encrypt'. Required when a service has more than one stored account."
+      "'services permission-schemas', 'auth set', 'auth set-nocurl', 'auth clear', " +
+      "'auth browser', and 'auth re-encrypt'. Required when a service has more than " +
+      'one stored account.'
   );
 
   program.option(
@@ -524,6 +531,7 @@ export function registerCommands(program: Command, deps: CliDependencies): void 
   // only 'curl' knows how to honor.
   const accountAwareCommands = new Set([
     'curl',
+    'services permission-schemas',
     'auth set',
     'auth set-nocurl',
     'auth clear',
@@ -773,6 +781,76 @@ export function registerCommands(program: Command, deps: CliDependencies): void 
       deleteRegisteredService(deps.config.configPath, serviceName);
 
       deps.log(`Service '${serviceName}' deregistered.`);
+    });
+
+  servicesCommand
+    .command('permission-schemas')
+    .description(
+      'Generate permission schemas for an MCP service from the read-only marks of its tools.'
+    )
+    .argument('<service_name>', 'Name of the MCP service')
+    .addHelpText(
+      'after',
+      [
+        '',
+        "Asks the service's MCP server for its tools, with the stored credentials, and",
+        'prints a permissions config that defines four schemas:',
+        '',
+        '  <service_name>-api        Any request to its endpoint. For use as a rule key.',
+        '  <service_name>-session    The MCP session messages.',
+        '  <service_name>-read-all   The tools the server marks as read-only.',
+        '  <service_name>-write-all  All other tools.',
+        '',
+        'For services that have no built-in permission schemas. For one that does, the',
+        'generated schemas replace the built-in ones of the same name.',
+        '',
+        "The marks are the server's own (`readOnlyHint`) and are not verified. Nothing",
+        'is generated unless the server marks every tool. The schemas cover the tools',
+        'listed at the time; a tool added later is refused until they are generated again.',
+        '',
+        'Example (the file is only replaced when the schemas could be generated):',
+        '  $ latchkey services permission-schemas my-mcp > my-mcp.json.new &&',
+        '      mv my-mcp.json.new ~/.latchkey/my-mcp.json',
+        '',
+        '  Then, in ~/.latchkey/permissions.json:',
+        '    {"include": ["my-mcp.json"], "rules": [{"my-mcp-api": ["my-mcp-read-all"]}]}',
+      ].join('\n')
+    )
+    .action(async (serviceName: string) => {
+      refuseInGatewayMode(deps, 'services permission-schemas');
+      try {
+        const encryptedStorage = await createEncryptedStorageFromConfig(deps.config);
+        const apiCredentialStore = createApiCredentialStore(deps, encryptedStorage);
+        const result = await servicesPermissionSchemas(
+          deps.registry,
+          apiCredentialStore,
+          deps.config,
+          serviceName,
+          getAccount()
+        );
+        deps.log(JSON.stringify(result, null, 2));
+      } catch (error) {
+        // The messages of these two already start with "Error:".
+        if (
+          error instanceof NoCredentialsForServiceError ||
+          error instanceof CredentialsExpiredError
+        ) {
+          deps.errorLog(error.message);
+          deps.exit(1);
+        }
+        if (
+          error instanceof UnknownServiceError ||
+          error instanceof NotAnMcpServiceError ||
+          error instanceof AmbiguousAccountError ||
+          error instanceof ApiCredentialsUsageError ||
+          error instanceof McpToolListError ||
+          error instanceof McpToolMarksInsufficientError
+        ) {
+          deps.errorLog(`Error: ${error.message}`);
+          deps.exit(1);
+        }
+        throw error;
+      }
     });
 
   const authCommand = program.command('auth').description('Manage authentication credentials.');
