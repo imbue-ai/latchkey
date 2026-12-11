@@ -90,7 +90,7 @@ export { CloudflareMcp, CLOUDFLARE_MCP } from './cloudflare-mcp.js';
 export { FATHOM_MCP } from './fathom-mcp.js';
 export { GAMMA_MCP } from './gamma-mcp.js';
 export { GranolaMcp, GRANOLA_MCP } from './granola-mcp.js';
-export { IntercomMcp, INTERCOM_MCP } from './intercom-mcp.js';
+export { INTERCOM_MCP } from './intercom-mcp.js';
 export { INVIDEO_MCP } from './invideo-mcp.js';
 export { LINKTREE_MCP } from './linktree-mcp.js';
 export { NEON_MCP } from './neon-mcp.js';

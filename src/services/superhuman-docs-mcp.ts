@@ -11,15 +11,17 @@ import { fetchAccountFromMcpTool, RemoteMcpService } from './core/remoteMcp.js';
 
 const MCP_ENDPOINT = 'https://docs.superhuman.com/apis/mcp';
 
-/**
- * Extract the account from a `whoami` tool result, which is
- * `{ toolName, result: { userId, name, email, workspaces[] } }`.
- */
+interface WhoamiUser {
+  email?: string;
+  name?: string;
+}
+
+// The server wraps the user as `{ toolName, result: { userId, name, email, workspaces[] } }`,
+// while the tool catalog documents the user object unwrapped.
 function parseAccountFromWhoamiResult(toolResultText: string): string | null {
-  const whoami = tryParseJson(toolResultText) as {
-    result?: { email?: string; name?: string };
-  } | null;
-  return whoami?.result?.email ?? whoami?.result?.name ?? null;
+  const whoami = tryParseJson(toolResultText) as (WhoamiUser & { result?: WhoamiUser }) | null;
+  const user = whoami?.result ?? whoami;
+  return user?.email ?? user?.name ?? null;
 }
 
 export class SuperhumanDocsMcp extends RemoteMcpService {
@@ -38,7 +40,7 @@ export class SuperhumanDocsMcp extends RemoteMcpService {
         'https://coda.io/resources/mcp/tools-and-endpoints (tool catalog: names, key parameters). ' +
         'https://help.superhuman.com/hc/en-us/articles/46210076980365 (connection guide, plan limits). ' +
         'Discover the tools with a `tools/list` JSON-RPC call. ' +
-        'Calls that act on one document are answered with a 307 redirect to a per-document path on the same host: follow it (`curl -L`). ' +
+        'Calls that act on one document are answered with a 307 redirect to https://docs.superhuman.com/apis/mcp/docs/<docId>: repeat the request at that URL. ' +
         'The user picks full or limited access to docs, folders and workspaces when approving the sign-in. ' +
         'Free plans are limited to 30 requests per week.',
     });

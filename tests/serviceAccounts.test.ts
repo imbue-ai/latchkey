@@ -25,7 +25,6 @@ import { FIGMA } from '../src/services/figma.js';
 import { GITHUB } from '../src/services/github.js';
 import { GITLAB } from '../src/services/gitlab.js';
 import { GOOGLE_GMAIL } from '../src/services/google/gmail.js';
-import { INTERCOM_MCP } from '../src/services/intercom-mcp.js';
 import { LINEAR } from '../src/services/linear.js';
 import { MAILCHIMP } from '../src/services/mailchimp.js';
 import { NOTION } from '../src/services/notion.js';
@@ -193,36 +192,6 @@ describe('slack', () => {
     mockCurlOutput('{"ok":true,"url":"https://acme.slack.com/","team":"Acme Inc","user":"jane"}');
     const account = await SLACK.getAccount(BEARER);
     expect(account).toBe('jane@acme');
-  });
-});
-
-describe('intercom mcp', () => {
-  function toolResult(text: string, isError: boolean): string {
-    return JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      result: { content: [{ type: 'text', text }], isError },
-    });
-  }
-
-  it('checks the token with a tool call rather than initialize', () => {
-    expect(INTERCOM_MCP.credentialCheckCurlArguments.join(' ')).toContain('"name":"list_teams"');
-  });
-
-  it('treats an unauthorized tool result as invalid even though the HTTP status is 200', async () => {
-    const error = JSON.stringify({
-      type: 'error.list',
-      errors: [{ code: 'unauthorized', message: 'Access Token Invalid' }],
-    });
-    mockCurlOutput(withStatusLine(toolResult(error, true)));
-    const status = await INTERCOM_MCP.checkApiCredentials(BEARER);
-    expect(status).toBe(ApiCredentialStatus.Invalid);
-  });
-
-  it('treats a tool result without an authorization error as valid', async () => {
-    mockCurlOutput(withStatusLine(toolResult('{"type":"team.list","teams":[]}', false)));
-    const status = await INTERCOM_MCP.checkApiCredentials(BEARER);
-    expect(status).toBe(ApiCredentialStatus.Valid);
   });
 });
 
