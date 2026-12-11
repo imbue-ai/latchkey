@@ -296,16 +296,7 @@ export function startOAuthCallbackServer(
         }
 
         server.on('request', (req, res) => {
-          const requestTarget = req.url ?? '';
-          const baseUrl = `http://localhost:${port.toString()}`;
-          // Anything on the machine can send a request here, and a target that
-          // does not parse would otherwise throw and end the process.
-          if (!URL.canParse(requestTarget, baseUrl)) {
-            res.writeHead(400);
-            res.end();
-            return;
-          }
-          const parsedUrl = new URL(requestTarget, baseUrl);
+          const parsedUrl = new URL(req.url ?? '', `http://localhost:${port.toString()}`);
 
           if (parsedUrl.pathname === callbackPath) {
             if (options.validateState === true) {

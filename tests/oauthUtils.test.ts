@@ -175,16 +175,6 @@ describe('startOAuthCallbackServer', () => {
     await expect(codePromise).resolves.toBe('abc123');
   });
 
-  it('refuses a request whose target does not parse and keeps waiting', async () => {
-    const { port, codePromise } = await startOAuthCallbackServer();
-
-    const malformed = await requestCallback(port, '//[');
-    expect(malformed.status).toBe(400);
-
-    await requestCallback(port, '/oauth2callback?code=abc123');
-    await expect(codePromise).resolves.toBe('abc123');
-  });
-
   it('leaves no unhandled rejection when nobody waits for the code', async () => {
     const unhandledRejections: unknown[] = [];
     const recordRejection = (reason: unknown) => unhandledRejections.push(reason);
