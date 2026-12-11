@@ -43,9 +43,27 @@ const NOTHING_FOUND_NOTICE_DELAY_MS = 20_000;
 const NOTHING_FOUND_NOTICE = 'Latchkey is waiting for you to sign in.';
 const SIGNED_IN_BUTTON_LABEL = "I'm signed in!";
 
-/** Identity of a page for telling the login page apart: origin and path. */
+/** Identity of a page: origin and path, with or without a trailing slash. */
 function pageIdentity(url: URL): string {
-  return `${url.origin}${url.pathname}`;
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+}
+
+/** Where a hash-routed app is, as in "#/login", or '' for a URL without a route. */
+function hashRoute(url: URL): string {
+  return /^#!?\//.test(url.hash) ? (url.hash.split('?')[0] ?? '') : '';
+}
+
+/**
+ * Whether a URL still has the query parameters and hash route the login URL
+ * names. Others, such as "?next=", do not matter.
+ */
+function hasLoginRoute(loginUrl: URL, url: URL): boolean {
+  return (
+    [...loginUrl.searchParams].every(([name, value]) =>
+      url.searchParams.getAll(name).includes(value)
+    ) &&
+    (hashRoute(loginUrl) === '' || hashRoute(loginUrl) === hashRoute(url))
+  );
 }
 
 const PERMANENT_REDIRECT_STATUSES: readonly number[] = [301, 308];
@@ -184,6 +202,23 @@ export abstract class CaptureSession extends SimpleServiceSession {
     return serviceOrigins.includes(pageUrl.origin) && !this.isLoginPage(pageUrl);
   }
 
+  /**
+   * The same, or the page kept the login page's address while its query or
+   * hash route moved on, as in an app routed by them. Good enough for asking
+   * the user, who can say no, but not for taking cookies.
+   */
+  private hasLeftLoginRouteForService(page: Page): boolean {
+    if (this.hasLeftLoginPageForService(page)) {
+      return true;
+    }
+    const pageUrl = URL.canParse(page.url()) ? new URL(page.url()) : null;
+    return (
+      pageUrl !== null &&
+      this.isLoginPage(pageUrl) &&
+      !hasLoginRoute(new URL(this.service.loginUrl), pageUrl)
+    );
+  }
+
   private hasFoundNothingForLong(): boolean {
     return (
       this.leftLoginPageAt !== null &&
@@ -217,7 +252,7 @@ export abstract class CaptureSession extends SimpleServiceSession {
     const foundCredentials = await this.lookForCredentials(page);
     // Here and below, a response may have completed the login meanwhile.
     this.apiCredentials ??= foundCredentials;
-    this.leftLoginPageAt = this.hasLeftLoginPageForService(page)
+    this.leftLoginPageAt = this.hasLeftLoginRouteForService(page)
       ? (this.leftLoginPageAt ?? Date.now())
       : null;
     if (

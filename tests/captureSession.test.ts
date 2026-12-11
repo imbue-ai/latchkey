@@ -258,6 +258,23 @@ describe.each(FLOW_NAMES)('a %s login that finds nothing', (flowName) => {
     expect(browser.noticeCount()).toBe(0);
   });
 
+  it.each([
+    ['https://example.com/login', 'https://example.com/login/', false],
+    ['https://example.com/app/#/login', 'https://example.com/app/#/login?next=/home', false],
+    ['https://example.com/app/#/login', 'https://example.com/app/#/home', true],
+    ['https://example.com/?page=login', 'https://example.com/?next=home&page=login', false],
+    ['https://example.com/?page=login', 'https://example.com/?page=home', true],
+  ])(
+    'with the login page at %s and the browser at %s, says so: %s',
+    async (loginUrl, url, isNoticeExpected) => {
+      const session = sessionFor(flowName, undefined, loginUrl);
+      const browser = fakeBrowser();
+      browser.goTo(url);
+      await waitInBrowser(session, browser, LONG_MS);
+      expect(browser.noticeCount() > 0).toBe(isNoticeExpected);
+    }
+  );
+
   it('reports what was missing when the browser is then closed', async () => {
     const session = sessionFor(flowName);
     const browser = fakeBrowser();
@@ -368,6 +385,16 @@ describe.each(FLOW_NAMES)('a %s login the user says is signed in', (flowName) =>
 });
 
 describe('a cookie-capture login', () => {
+  it('asks on another route of the login page address, without taking its cookie there', async () => {
+    const session = sessionFor('cookie-capture', undefined, 'https://example.com/?page=login');
+    const browser = fakeBrowser();
+    browser.holdCookies([{ name: 'sessionid', value: 'possibly-stale' }]);
+    browser.goTo('https://example.com/?page=home');
+    await waitInBrowser(session, browser, LONG_MS);
+    expect(browser.noticeCount()).toBeGreaterThan(0);
+    expect((session as SimpleServiceSession).capturedCredentials).toBeNull();
+  });
+
   it('keeps the cookie it waited for when that arrives as the user says so', async () => {
     const session = sessionFor('cookie-capture');
     const browser = fakeBrowser();
