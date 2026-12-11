@@ -11,7 +11,7 @@ import {
   fetchMcpTools,
   McpToolListError,
   McpToolMarksInsufficientError,
-  parseMcpToolsPage,
+  parseMcpTools,
   type McpTool,
 } from '../src/services/core/mcpPermissionSchemas.js';
 
@@ -27,9 +27,9 @@ function toolsListResponse(tools: readonly unknown[], nextCursor?: string): stri
   return JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools, nextCursor } });
 }
 
-describe('parseMcpToolsPage', () => {
+describe('parseMcpTools', () => {
   it('reads the names and the read-only marks', () => {
-    const page = parseMcpToolsPage(
+    const tools = parseMcpTools(
       toolsListResponse([
         { name: 'list_items', annotations: { readOnlyHint: true } },
         { name: 'delete_item', annotations: { readOnlyHint: false, destructiveHint: true } },
@@ -38,38 +38,36 @@ describe('parseMcpToolsPage', () => {
       ])
     );
 
-    expect(page).toEqual({
-      tools: [
-        { name: 'list_items', isReadOnly: true },
-        { name: 'delete_item', isReadOnly: false },
-        { name: 'unmarked_with_annotations', isReadOnly: undefined },
-        { name: 'unmarked', isReadOnly: undefined },
-      ],
-    });
+    expect(tools).toEqual([
+      { name: 'list_items', isReadOnly: true },
+      { name: 'delete_item', isReadOnly: false },
+      { name: 'unmarked_with_annotations', isReadOnly: undefined },
+      { name: 'unmarked', isReadOnly: undefined },
+    ]);
   });
 
-  it('reads a response sent as an event stream, and the cursor of the next page', () => {
-    const body = `event: message\ndata: ${toolsListResponse([{ name: 'list_items' }], 'page-2')}\n\n`;
+  it('reads a response sent as an event stream, taking an empty cursor as the end', () => {
+    const body = `event: message\ndata: ${toolsListResponse([{ name: 'list_items' }], '')}\n\n`;
 
-    expect(parseMcpToolsPage(body).nextCursor).toBe('page-2');
+    expect(parseMcpTools(body)).toEqual([{ name: 'list_items', isReadOnly: undefined }]);
   });
 
-  it('takes an empty cursor as the end of the list', () => {
-    const body = toolsListResponse([{ name: 'list_items' }], '');
+  it('refuses a list that goes on over more pages', () => {
+    const body = toolsListResponse([{ name: 'list_items' }], 'page-2');
 
-    expect(parseMcpToolsPage(body).nextCursor).toBeUndefined();
+    expect(() => parseMcpTools(body)).toThrow('it lists its tools over several pages.');
   });
 
   it("reports the server's error message", () => {
     const body = JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'No.' } });
 
-    expect(() => parseMcpToolsPage(body)).toThrow(new McpToolListError('No.'));
+    expect(() => parseMcpTools(body)).toThrow(new McpToolListError('No.'));
   });
 
   it.each(['', 'Unauthorized', '{"result": {}}'])(
     'rejects a response without tools: %j',
     (body) => {
-      expect(() => parseMcpToolsPage(body)).toThrow(McpToolListError);
+      expect(() => parseMcpTools(body)).toThrow(McpToolListError);
     }
   );
 });
@@ -81,58 +79,35 @@ describe('fetchMcpTools', () => {
 
   interface ObservedRequest {
     readonly method: string;
-    readonly cursor?: string;
     readonly arguments: readonly string[];
   }
 
-  /** A server that answers `initialize` with the given headers and lists its tools over two pages. */
+  /** A server that answers `initialize` with the given headers and lists one tool. */
   function stubServer(initializeResponseHeaders: string): readonly ObservedRequest[] {
     const observedRequests: ObservedRequest[] = [];
     setAsyncSubprocessRunner((args) => {
-      const payload = JSON.parse(args[args.indexOf('-d') + 1]!) as {
-        method: string;
-        params?: { cursor?: string };
-      };
-      observedRequests.push({
-        method: payload.method,
-        cursor: payload.params?.cursor,
-        arguments: args,
-      });
-      const firstPage = toolsListResponse(
-        [{ name: 'list_items', annotations: { readOnlyHint: true } }],
-        'next'
-      );
-      const secondPage = toolsListResponse([
-        { name: 'delete_item', annotations: { readOnlyHint: false } },
-      ]);
+      const { method } = JSON.parse(args[args.indexOf('-d') + 1]!) as { method: string };
+      observedRequests.push({ method, arguments: args });
       const answers: Record<string, string> = {
         initialize: initializeResponseHeaders,
-        'notifications/initialized': '',
-        'tools/list': `${payload.params?.cursor === undefined ? firstPage : secondPage}\n200`,
+        'tools/list': `${toolsListResponse([{ name: 'list_items', annotations: { readOnlyHint: true } }])}\n200`,
       };
       return Promise.resolve({
         returncode: 0,
-        stdout: Buffer.from(answers[payload.method] ?? ''),
+        stdout: Buffer.from(answers[method] ?? ''),
         stderr: '',
       });
     });
     return observedRequests;
   }
 
-  it('follows the pages, sending the credentials with each request', async () => {
+  it('lists the tools, sending the credentials with each request', async () => {
     const observedRequests = stubServer('HTTP/2 200\r\ncontent-type: application/json\r\n\r\n');
 
     const tools = await fetchMcpTools(new AuthorizationBearer('token-1'), MCP_ENDPOINT);
 
-    expect(tools).toEqual([
-      { name: 'list_items', isReadOnly: true },
-      { name: 'delete_item', isReadOnly: false },
-    ]);
-    expect(observedRequests.map(({ method, cursor }) => [method, cursor])).toEqual([
-      ['initialize', undefined],
-      ['tools/list', undefined],
-      ['tools/list', 'next'],
-    ]);
+    expect(tools).toEqual([{ name: 'list_items', isReadOnly: true }]);
+    expect(observedRequests.map(({ method }) => method)).toEqual(['initialize', 'tools/list']);
     for (const request of observedRequests) {
       expect(request.arguments).toContain('Authorization: Bearer token-1');
       expect(request.arguments[request.arguments.length - 1]).toBe(MCP_ENDPOINT);
@@ -151,24 +126,23 @@ describe('fetchMcpTools', () => {
       'initialize',
       'notifications/initialized',
       'tools/list',
-      'tools/list',
     ]);
     for (const request of observedRequests.slice(1)) {
       expect(request.arguments).toContain('Mcp-Session-Id: session-1');
     }
   });
 
-  it('gives up on a server that never ends its list', async () => {
+  it('takes nothing from a request that curl could not complete', async () => {
     setAsyncSubprocessRunner(() =>
       Promise.resolve({
-        returncode: 0,
-        stdout: Buffer.from(`${toolsListResponse([{ name: 'list_items' }], 'again')}\n200`),
+        returncode: 28,
+        stdout: Buffer.from(toolsListResponse([{ name: 'list_items' }])),
         stderr: '',
       })
     );
 
     await expect(fetchMcpTools(new AuthorizationBearer('token-1'), MCP_ENDPOINT)).rejects.toThrow(
-      'it keeps listing more pages.'
+      'it did not answer.'
     );
   });
 
@@ -204,16 +178,6 @@ describe('buildMcpPermissionSchemas', () => {
     });
   });
 
-  it('lists the tools of each group in its comment', () => {
-    const schemas = buildMcpPermissionSchemas('my-mcp', MCP_ENDPOINT, TOOLS) as Record<
-      string,
-      { readonly $comment: string }
-    >;
-
-    expect(schemas['my-mcp-read-all']!.$comment).toContain('2 (list_items, get_item)');
-    expect(schemas['my-mcp-write-all']!.$comment).toContain('1 (delete_item)');
-  });
-
   it.each([
     ['no tools', []],
     ['a tool without the mark', [...TOOLS, { name: 'unmarked', isReadOnly: undefined }]],
@@ -222,6 +186,12 @@ describe('buildMcpPermissionSchemas', () => {
     expect(() => buildMcpPermissionSchemas('my-mcp', MCP_ENDPOINT, tools)).toThrow(
       McpToolMarksInsufficientError
     );
+  });
+
+  it('generates nothing for an endpoint with query parameters', () => {
+    expect(() =>
+      buildMcpPermissionSchemas('my-mcp', `${MCP_ENDPOINT}?read_only=true`, TOOLS)
+    ).toThrow(McpToolMarksInsufficientError);
   });
 
   it('names the tools that carry no mark', () => {
@@ -351,6 +321,7 @@ describe('the generated schemas, as permission rules', () => {
     expect(await isPermittedAt('/mcp/a%2Fb')).toBe(false);
     expect(await isPermittedAt('/mcp/a.b')).toBe(false);
     expect(await isPermittedAt('/mcp//other')).toBe(false);
+    expect(await isPermittedAt('/mcp?read_only=false')).toBe(false);
     expect(
       await isPermitted(readAll, toolCall('delete_item'), { url: `${MCP_ENDPOINT}/docs/1` })
     ).toBe(false);

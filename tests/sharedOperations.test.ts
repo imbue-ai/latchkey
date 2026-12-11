@@ -47,7 +47,6 @@ import { CodedError, ErrorCodes } from '../src/errorMessages.js';
 import { McpLoginFlow } from '../src/services/core/loginFlows/mcp.js';
 import { resetAsyncSubprocessRunner, setAsyncSubprocessRunner } from '../src/curl.js';
 import { CredentialsExpiredError, NoCredentialsForServiceError } from '../src/curlInjection.js';
-import { McpToolMarksInsufficientError } from '../src/services/core/mcpPermissionSchemas.js';
 
 const TEST_ENCRYPTION_KEY = 'dGVzdGtleXRlc3RrZXl0ZXN0a2V5dGVzdGtleXRlc3Q=';
 
@@ -504,22 +503,6 @@ describe('operations', () => {
       );
 
       expect(Object.keys(result.schemas)).toContain('notion-mcp-read-all');
-    });
-
-    it('generates nothing when the server does not mark every tool', async () => {
-      answerToolsListWith([
-        { name: 'list_items', annotations: { readOnlyHint: true } },
-        { name: 'delete_item' },
-      ]);
-
-      await expect(
-        servicesPermissionSchemas(
-          createRegistryWithMcpService(),
-          createApiCredentialStore(storedCredentials),
-          createMockConfig(),
-          'my-mcp'
-        )
-      ).rejects.toThrow(McpToolMarksInsufficientError);
     });
 
     it('rejects a service that is not an MCP server', async () => {

@@ -10,7 +10,7 @@
 
 import { z } from 'zod';
 import type { ApiCredentials } from '../../apiCredentials/base.js';
-import { runCapturedAsync } from '../../curl.js';
+import { runCapturedAsync, type CurlResult } from '../../curl.js';
 import {
   buildMcpInitializeCurlArguments,
   buildMcpRequestCurlArguments,
@@ -38,12 +38,6 @@ export interface McpTool {
   readonly isReadOnly: boolean | undefined;
 }
 
-export interface McpToolsPage {
-  readonly tools: readonly McpTool[];
-  /** Present when the server has more tools to list. */
-  readonly nextCursor?: string;
-}
-
 const ToolsListResponseSchema = z.object({
   result: z.object({
     tools: z.array(
@@ -58,35 +52,31 @@ const ToolsListResponseSchema = z.object({
 
 const ErrorResponseSchema = z.object({ error: z.object({ message: z.string() }) });
 
-/** Read one page of a `tools/list` response. */
-export function parseMcpToolsPage(responseBody: string): McpToolsPage {
+/** The tools in a `tools/list` response. */
+export function parseMcpTools(responseBody: string): readonly McpTool[] {
   const message = parseMcpResponseBody(responseBody);
   const parsed = ToolsListResponseSchema.safeParse(message);
   if (!parsed.success) {
     const error = ErrorResponseSchema.safeParse(message);
-    if (error.success) {
-      throw new McpToolListError(error.data.error.message);
-    }
     throw new McpToolListError(
-      responseBody.trim() === '' ? 'it did not answer.' : 'its answer holds no tool list.'
+      error.success ? error.data.error.message : 'its answer holds no tool list.'
     );
   }
-  const { tools, nextCursor } = parsed.data.result;
-  return {
-    tools: tools.map((tool) => ({
-      name: tool.name,
-      isReadOnly: tool.annotations?.readOnlyHint ?? undefined,
-    })),
-    ...(nextCursor ? { nextCursor } : {}),
-  };
+  // Servers rarely page their tools, so further pages are not followed.
+  if (parsed.data.result.nextCursor) {
+    throw new McpToolListError('it lists its tools over several pages.');
+  }
+  return parsed.data.result.tools.map((tool) => ({
+    name: tool.name,
+    isReadOnly: tool.annotations?.readOnlyHint ?? undefined,
+  }));
 }
 
 async function sendMcpRequest(
   apiCredentials: ApiCredentials,
   curlArguments: readonly string[]
-): Promise<string> {
-  const allCurlArguments = await apiCredentials.injectIntoCurlCall(['-s', ...curlArguments]);
-  return (await runCapturedAsync(allCurlArguments, 30)).stdout;
+): Promise<CurlResult> {
+  return runCapturedAsync(await apiCredentials.injectIntoCurlCall(['-s', ...curlArguments]), 30);
 }
 
 /**
@@ -99,7 +89,7 @@ async function openMcpSession(
   mcpEndpoint: string
 ): Promise<readonly string[]> {
   // Only the response headers are of interest, hence `-D - -o /dev/null`.
-  const responseHeaders = await sendMcpRequest(apiCredentials, [
+  const { stdout: responseHeaders } = await sendMcpRequest(apiCredentials, [
     '-D',
     '-',
     '-o',
@@ -121,21 +111,14 @@ async function openMcpSession(
   return sessionCurlArguments;
 }
 
-// Far more pages than a server has; stops one that never ends its list.
-const MAXIMUM_TOOL_LIST_PAGES = 50;
-
-async function fetchMcpToolPages(
+/** The tools the server lists. */
+export async function fetchMcpTools(
   apiCredentials: ApiCredentials,
-  mcpEndpoint: string,
-  sessionCurlArguments: readonly string[],
-  cursor?: string,
-  pagesLeft = MAXIMUM_TOOL_LIST_PAGES
+  mcpEndpoint: string
 ): Promise<readonly McpTool[]> {
-  if (pagesLeft === 0) {
-    throw new McpToolListError('it keeps listing more pages.');
-  }
+  const sessionCurlArguments = await openMcpSession(apiCredentials, mcpEndpoint);
   // `-w` appends the HTTP status as the last line of the output.
-  const response = await sendMcpRequest(apiCredentials, [
+  const { returncode, stdout } = await sendMcpRequest(apiCredentials, [
     '-w',
     '\n%{http_code}',
     ...sessionCurlArguments,
@@ -143,36 +126,17 @@ async function fetchMcpToolPages(
       jsonrpc: '2.0',
       id: 1,
       method: 'tools/list',
-      params: cursor === undefined ? {} : { cursor },
+      params: {},
     }),
   ]);
-  const separatorIndex = response.lastIndexOf('\n');
-  if (response.slice(separatorIndex + 1) === '401') {
+  if (returncode !== 0) {
+    throw new McpToolListError('it did not answer.');
+  }
+  const separatorIndex = stdout.lastIndexOf('\n');
+  if (stdout.slice(separatorIndex + 1) === '401') {
     throw new McpToolListError('it rejected the stored credentials (HTTP 401).');
   }
-  const page = parseMcpToolsPage(response.slice(0, Math.max(separatorIndex, 0)));
-  if (page.nextCursor === undefined) {
-    return page.tools;
-  }
-  return [
-    ...page.tools,
-    ...(await fetchMcpToolPages(
-      apiCredentials,
-      mcpEndpoint,
-      sessionCurlArguments,
-      page.nextCursor,
-      pagesLeft - 1
-    )),
-  ];
-}
-
-/** All the tools the server lists, following its pages. */
-export async function fetchMcpTools(
-  apiCredentials: ApiCredentials,
-  mcpEndpoint: string
-): Promise<readonly McpTool[]> {
-  const sessionCurlArguments = await openMcpSession(apiCredentials, mcpEndpoint);
-  return fetchMcpToolPages(apiCredentials, mcpEndpoint, sessionCurlArguments);
+  return parseMcpTools(stdout.slice(0, separatorIndex));
 }
 
 // The messages every MCP client needs, whatever tools it may call. The same
@@ -228,10 +192,6 @@ function buildEndpointPathPattern(endpointPath: string): string {
   return `^${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(/[A-Za-z0-9_-]+)*/?$`;
 }
 
-function describeTools(toolNames: readonly string[]): string {
-  return toolNames.length === 0 ? 'none' : `${String(toolNames.length)} (${toolNames.join(', ')})`;
-}
-
 function ensureToolMarksAreSufficient(tools: readonly McpTool[]): void {
   if (tools.length === 0) {
     throw new McpToolMarksInsufficientError('it lists no tools.');
@@ -260,14 +220,19 @@ export function buildMcpPermissionSchemas(
   tools: readonly McpTool[]
 ): Record<string, object> {
   ensureToolMarksAreSufficient(tools);
+  const { hostname, port, protocol, pathname, search, origin } = new URL(mcpEndpoint);
+  // A query can change what a tool does (Supabase's `read_only`), and a request
+  // can repeat a parameter, so a schema cannot hold a request to the same query.
+  if (search !== '') {
+    throw new McpToolMarksInsufficientError('its endpoint carries query parameters.');
+  }
   const readToolNames = tools.filter((tool) => tool.isReadOnly === true).map(({ name }) => name);
   const writeToolNames = tools.filter((tool) => tool.isReadOnly === false).map(({ name }) => name);
 
-  const { hostname, port, protocol, pathname } = new URL(mcpEndpoint);
   const path = { type: 'string', pattern: buildEndpointPathPattern(pathname) };
   const buildSchema = (comment: string, parsedBody: object): object => ({
     $comment: comment,
-    properties: { method: { const: 'POST' }, path, parsedBody },
+    properties: { method: { const: 'POST' }, path, queryParams: { const: {} }, parsedBody },
     required: ['method', 'path', 'parsedBody'],
   });
   // An empty `enum` is not a valid schema, so a group without tools is left
@@ -282,7 +247,7 @@ export function buildMcpPermissionSchemas(
     // A host can hold several MCP servers, on other ports or paths, so the
     // port and the path are part of what identifies this one.
     [`${serviceName}-api`]: {
-      $comment: `Identifies requests to the ${serviceName} MCP server (${mcpEndpoint}).`,
+      $comment: `Identifies requests to the ${serviceName} MCP server (${origin}${pathname}).`,
       properties: {
         domain: { const: hostname },
         port: { const: port === '' ? (protocol === 'https:' ? 443 : 80) : Number(port) },
@@ -296,13 +261,12 @@ export function buildMcpPermissionSchemas(
       SESSION_BODY
     ),
     [`${serviceName}-read-all`]: buildToolsSchema(
-      `Run the tools the server marks as read-only: ${describeTools(readToolNames)}. The marks ` +
-        "are the server's own and are not verified. Plus the MCP session handshake.",
+      "Run the tools the server marks as read-only. The marks are the server's own and are " +
+        'not verified. Plus the MCP session handshake.',
       readToolNames
     ),
     [`${serviceName}-write-all`]: buildToolsSchema(
-      `Run the tools the server marks as not read-only: ${describeTools(writeToolNames)}. ` +
-        'Plus the MCP session handshake.',
+      'Run the tools the server does not mark as read-only. Plus the MCP session handshake.',
       writeToolNames
     ),
   };
