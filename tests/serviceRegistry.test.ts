@@ -104,6 +104,7 @@ describe('ServiceRegistry', () => {
       ['https://slides.googleapis.com/v1/presentations/abc', GOOGLE_SLIDES],
       ['https://people.googleapis.com/v1/people/me', GOOGLE_PEOPLE],
       ['https://chat.googleapis.com/v1/spaces', GOOGLE_CHAT],
+      ['https://openidconnect.googleapis.com/v1/userinfo', GOOGLE_CHAT],
       ['https://api.notion.com/v1/users/me', NOTION],
       ['https://api.mailchimp.com/3.0/ping', MAILCHIMP],
       ['https://us1.api.mailchimp.com/3.0/lists', MAILCHIMP],

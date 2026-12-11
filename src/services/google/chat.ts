@@ -97,7 +97,12 @@ async function configureChatApp(page: Page, projectSlug: string, appName: string
 export class GoogleChat extends GoogleService {
   readonly name = 'google-chat';
   readonly displayName = 'Google Chat';
-  readonly baseApiUrls = ['https://chat.googleapis.com/'] as const;
+  // The Chat API says nothing of who is signed in; the OpenID userinfo answer
+  // does, and its `sub` is the `users/{id}` the Chat API names that person by.
+  readonly baseApiUrls = [
+    'https://chat.googleapis.com/',
+    'https://openidconnect.googleapis.com/v1/userinfo',
+  ] as const;
   readonly info =
     'https://developers.google.com/workspace/chat/api/reference/rest. ' +
     'Works only with Google Workspace accounts. ' +
