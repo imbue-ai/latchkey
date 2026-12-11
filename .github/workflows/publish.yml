@@ -20,7 +20,7 @@ jobs:
       # setup-node v4 only caches when `cache:` is set, so zizmor's
       # cache-poisoning finding (about v5+ automatic caching) doesn't apply.
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: # zizmor: ignore[cache-poisoning]
           node-version: 24
           registry-url: 'https://registry.npmjs.org'
@@ -51,7 +51,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: # zizmor: ignore[cache-poisoning]
           node-version: 24
 

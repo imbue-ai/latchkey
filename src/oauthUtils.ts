@@ -357,6 +357,9 @@ export function startOAuthCallbackServer(
           reject(error);
         });
       });
+      // A login can fail before it starts waiting for the code. The rejection
+      // that follows would then be unhandled, which ends the process.
+      codePromise.catch(() => undefined);
 
       resolveServer({ port, codePromise, state });
     });

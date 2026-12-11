@@ -227,6 +227,34 @@ function pageIdentity(url: URL): string {
   return `${url.origin}${url.pathname}`;
 }
 
+const PERMANENT_REDIRECT_STATUSES: readonly number[] = [301, 308];
+
+/**
+ * Where a response permanently redirects to, or null when it does not.
+ *
+ * Only permanent redirects count: they are cacheable, so a site uses them to
+ * say that a URL lives somewhere else for everybody (apex to `www`, http to
+ * https), never to send a signed-in user on their way.
+ */
+function permanentRedirectTarget(
+  status: number,
+  headers: readonly { name: string; value: string }[],
+  responseUrl: URL
+): URL | null {
+  if (!PERMANENT_REDIRECT_STATUSES.includes(status)) {
+    return null;
+  }
+  const location = headers.find((header) => header.name.toLowerCase() === 'location')?.value;
+  if (location === undefined) {
+    return null;
+  }
+  try {
+    return new URL(location, responseUrl);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * One run of the flow. A jar remembers the cookies as responses arrive; all
  * this adds is which names the service asked for, and the rule that the login
@@ -241,6 +269,11 @@ class CookieCaptureSession extends SimpleServiceSession {
   private readonly cookieUrl: URL;
   private readonly cookieKeys: readonly string[];
   private lastExistingCookieCheckAt = 0;
+  /**
+   * The login page under every URL it is known by: the registered login URL,
+   * and wherever that permanently redirects to.
+   */
+  private loginPageUrls: readonly URL[];
 
   constructor(
     service: Service,
@@ -252,12 +285,43 @@ class CookieCaptureSession extends SimpleServiceSession {
     this.jar = new CookieJar(cookieUrl);
     this.cookieUrl = cookieUrl;
     this.cookieKeys = cookieKeys;
+    this.loginPageUrls = [new URL(service.loginUrl)];
+  }
+
+  private isLoginPage(url: URL): boolean {
+    return this.loginPageUrls.some(
+      (loginPageUrl) => pageIdentity(loginPageUrl) === pageIdentity(url)
+    );
+  }
+
+  /**
+   * A login URL that permanently redirects is the same login page under
+   * another address, possibly on another host. Without this, a signed-in
+   * browser that ends up on that host would never be recognized as back on
+   * the service, and a stale one parked on the redirected login page would
+   * pass for having left it.
+   */
+  private rememberLoginPageRedirect(
+    status: number,
+    headers: readonly { name: string; value: string }[],
+    responseUrl: URL
+  ): void {
+    if (!this.isLoginPage(responseUrl)) {
+      return;
+    }
+    const target = permanentRedirectTarget(status, headers, responseUrl);
+    if (target !== null && !this.isLoginPage(target)) {
+      this.loginPageUrls = [...this.loginPageUrls, target];
+    }
   }
 
   protected async getApiCredentialsFromResponse(
     response: Response
   ): Promise<ApiCredentials | null> {
-    this.jar.accept(setCookieHeaderValues(await response.headersArray()), new URL(response.url()));
+    const headers = await response.headersArray();
+    const responseUrl = new URL(response.url());
+    this.rememberLoginPageRedirect(response.status(), headers, responseUrl);
+    this.jar.accept(setCookieHeaderValues(headers), responseUrl);
     if (!this.cookieKeys.every((cookieKey) => this.jar.has(cookieKey))) {
       return null;
     }
@@ -274,6 +338,9 @@ class CookieCaptureSession extends SimpleServiceSession {
    * the login page; a stale one stays there, the user signs in, and the fresh
    * cookie arrives through `Set-Cookie` as usual. Off the service altogether
    * the browser is commonly on an identity provider, mid-login.
+   *
+   * The service is the origin of the login page, under any of its addresses,
+   * or of the cookie URL.
    */
   private hasLeftLoginPageForService(page: Page): boolean {
     let pageUrl: URL;
@@ -282,11 +349,11 @@ class CookieCaptureSession extends SimpleServiceSession {
     } catch {
       return false;
     }
-    const loginUrl = new URL(this.service.loginUrl);
-    if (pageUrl.origin !== loginUrl.origin && pageUrl.origin !== this.cookieUrl.origin) {
-      return false;
-    }
-    return pageIdentity(pageUrl) !== pageIdentity(loginUrl);
+    const serviceOrigins = [
+      ...this.loginPageUrls.map((loginPageUrl) => loginPageUrl.origin),
+      this.cookieUrl.origin,
+    ];
+    return serviceOrigins.includes(pageUrl.origin) && !this.isLoginPage(pageUrl);
   }
 
   /**
@@ -367,7 +434,9 @@ export class CookieCaptureLoginFlow implements LoginFlow {
     'The cookies are read from responses during sign-in, and from the browser',
     'once it has left the login URL (a browser that opens already signed in is',
     'never sent them again). The login URL should therefore redirect a signed-in',
-    'user elsewhere.',
+    'user elsewhere. A permanent redirect (301 or 308) does not count as that: its',
+    'target is taken to be the login page under another address, so a login URL',
+    'that moves to another host, such as "www", works as well.',
     '',
     'Example:',
     '  $ latchkey services register my-intranet \\',
