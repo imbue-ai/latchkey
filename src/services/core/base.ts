@@ -496,6 +496,30 @@ export abstract class Service {
   refreshCredentials?(apiCredentials: ApiCredentials): Promise<ApiCredentials | null>;
 }
 
+const URL_PREFIX_WITHOUT_PATH_PATTERN = /^[a-z][a-z0-9+.-]*:\/\/[^/]*$/i;
+
+/**
+ * Prefix-match a URL against a base API URL without letting the match end in
+ * the middle of a host: `https://example.com` must not match
+ * `https://example.com.evil.example/` or `https://example.com@evil.example/`.
+ */
+function matchesUrlPrefix(url: string, baseApiUrl: string): boolean {
+  if (!url.startsWith(baseApiUrl)) {
+    return false;
+  }
+  if (!URL_PREFIX_WITHOUT_PATH_PATTERN.test(baseApiUrl)) {
+    return true;
+  }
+  return url.length === baseApiUrl.length || url[baseApiUrl.length] === '/';
+}
+
+/** Whether a URL falls under one of the service's base API URLs. */
+export function doesServiceMatchUrl(service: Service, url: string): boolean {
+  return service.baseApiUrls.some((baseApiUrl) =>
+    typeof baseApiUrl === 'string' ? matchesUrlPrefix(url, baseApiUrl) : baseApiUrl.test(url)
+  );
+}
+
 /**
  * Base class for service sessions that handle browser-based interactions.
  * This includes login, preparation steps, and any other browser automation.

@@ -385,6 +385,15 @@ describe('cookie capture from a browser already signed in', () => {
     expect(await headerAfterWaiting(session, page)).toBe('Cookie: sessionid=from-response');
   });
 
+  it('keeps waiting when the browser can no longer say what cookies it holds', async () => {
+    const session = registerSession(['sessionid']);
+    const page = {
+      url: () => 'https://example.com/home',
+      context: () => ({ cookies: () => Promise.reject(new Error('Target closed')) }),
+    } as unknown as Page;
+    expect(await headerAfterWaiting(session, page)).toBeNull();
+  });
+
   describe('when the login URL permanently redirects to another host', () => {
     const REDIRECTED_LOGIN_URL = 'https://www.example.com/login';
 

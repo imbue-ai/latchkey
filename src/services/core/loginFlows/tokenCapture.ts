@@ -36,8 +36,9 @@
 import type { Page, Response } from 'playwright';
 import { z } from 'zod';
 import { type ApiCredentials, RawCurlCredentials } from '../../../apiCredentials/base.js';
-import { Service, SimpleServiceSession, type ServiceSession } from '../base.js';
+import { Service, type ServiceSession } from '../base.js';
 import { parseLoginFlowParams, type LoginFlow, type LoginFlowClass } from './base.js';
+import { CaptureSession } from './captureSession.js';
 
 /** The placeholder a header template puts the captured token in. */
 const TOKEN_PLACEHOLDER = '{token}';
@@ -146,7 +147,7 @@ function buildTokenCredentials(headerTemplate: string, token: string): ApiCreden
  * One run of the flow. The endpoint is both watched and asked, and whichever
  * produces a token first ends the login.
  */
-class TokenCaptureSession extends SimpleServiceSession {
+class TokenCaptureSession extends CaptureSession {
   private readonly tokenUrl: URL;
   private readonly tokenEndpointIdentity: string;
   private readonly tokenPath: readonly string[];
@@ -160,7 +161,7 @@ class TokenCaptureSession extends SimpleServiceSession {
     tokenPath: readonly string[],
     headerTemplate: string
   ) {
-    super(service, appNamePrefix);
+    super(service, appNamePrefix, tokenUrl, `the '${tokenPath.join('.')}' token`);
     this.tokenUrl = tokenUrl;
     this.tokenEndpointIdentity = endpointIdentity(tokenUrl);
     this.tokenPath = tokenPath;
@@ -218,19 +219,19 @@ class TokenCaptureSession extends SimpleServiceSession {
    * cross-origin read of the response would be refused — mid-login the browser
    * is commonly parked on an identity provider, where there is nothing to ask.
    */
-  override async whileWaitingForLogin(page: Page): Promise<void> {
+  protected override async lookForCredentials(page: Page): Promise<ApiCredentials | null> {
     if (Date.now() - this.lastRequestedAt < TOKEN_REQUEST_INTERVAL_MS) {
-      return;
+      return null;
     }
 
     let pageUrl: URL;
     try {
       pageUrl = new URL(page.url());
     } catch {
-      return;
+      return null;
     }
     if (pageUrl.origin !== this.tokenUrl.origin) {
-      return;
+      return null;
     }
     this.lastRequestedAt = Date.now();
 
@@ -241,18 +242,9 @@ class TokenCaptureSession extends SimpleServiceSession {
       // The page navigated out from under the request, or the endpoint could
       // not be reached. The next poll asks again; a browser the user closed is
       // caught by the wait loop itself.
-      return;
+      return null;
     }
-    if (rawBody === null) {
-      return;
-    }
-
-    const credentials = this.credentialsFromBody(rawBody);
-    // A response may have produced credentials while this request was in
-    // flight, and the first token captured is the one the login keeps.
-    if (credentials !== null && this.apiCredentials === null) {
-      this.apiCredentials = credentials;
-    }
+    return rawBody === null ? null : this.credentialsFromBody(rawBody);
   }
 }
 
@@ -280,6 +272,11 @@ export class TokenCaptureLoginFlow implements LoginFlow {
     "short-lived API token (e.g. NextAuth's /api/auth/session). The endpoint is",
     'watched, and also requested every few seconds once the browser is on its',
     'origin. Such a token expires and cannot be refreshed; sign in again then.',
+    '',
+    'When no token turns up, the browser offers an "I\'m signed in!" button after',
+    'a while. Pressing it stores the Authorization header the page itself sends',
+    'to the base API URL, and fails the login when it sends none. Closing the',
+    'browser instead reports which field the login was waiting for.',
     '',
     'Example:',
     '  $ latchkey services register my-app \\',

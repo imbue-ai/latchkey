@@ -456,6 +456,79 @@ export async function showSpinnerPage(
   return spinnerPage;
 }
 
+const LOGIN_NOTICE_ELEMENT_ID = 'latchkey-login-notice';
+
+/**
+ * Put a notice with one button along the bottom of a page the user is signing
+ * in on, unless it is already there. Returns whether the button was pressed.
+ *
+ * The page is a third party's, whose content security policy may refuse markup
+ * and stylesheets, so the notice is built with DOM calls alone.
+ */
+export async function showLoginNotice(
+  page: Page,
+  message: string,
+  buttonLabel: string
+): Promise<boolean> {
+  return await page.evaluate<boolean>(`
+(() => {
+  const elementId = ${JSON.stringify(LOGIN_NOTICE_ELEMENT_ID)};
+  const existingNotice = document.getElementById(elementId);
+  if (existingNotice !== null) {
+    return existingNotice.dataset.pressed === 'true';
+  }
+  const font = "14px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+  const notice = document.createElement('div');
+  notice.id = elementId;
+  // Clicks go through to the page everywhere but on the button.
+  Object.assign(notice.style, {
+    all: 'initial',
+    position: 'fixed',
+    left: '0',
+    right: '0',
+    bottom: '0',
+    zIndex: '2147483647',
+    display: 'flex',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: '8px 16px',
+    padding: '10px 16px',
+    background: '#333',
+    // Sets the bar off from a page that is dark itself.
+    borderTop: '1px solid rgba(255, 255, 255, 0.3)',
+    color: '#fff',
+    font,
+    pointerEvents: 'none',
+  });
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = ${JSON.stringify(buttonLabel)};
+  Object.assign(button.style, {
+    all: 'initial',
+    padding: '6px 14px',
+    borderRadius: '6px',
+    background: '#fff',
+    color: '#333',
+    font,
+    fontWeight: '600',
+    whiteSpace: 'nowrap',
+    cursor: 'pointer',
+    pointerEvents: 'auto',
+  });
+  button.addEventListener('click', () => {
+    notice.dataset.pressed = 'true';
+    button.disabled = true;
+    button.style.opacity = '0.6';
+    button.style.cursor = 'default';
+  });
+  notice.append(${JSON.stringify(message)}, button);
+  document.documentElement.appendChild(notice);
+  return false;
+})()
+`);
+}
+
 /** Name the credential form calls to hand what the user typed back to latchkey. */
 const SUBMIT_CREDENTIALS_BINDING = '__latchkeySubmitCredentials';
 

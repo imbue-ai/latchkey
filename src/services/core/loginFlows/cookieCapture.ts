@@ -17,15 +17,16 @@
  * registered the service, as the parameters of the `cookie-capture` login flow.
  */
 
-import type { Cookie, Page, Response } from 'playwright';
+import type { Page, Response } from 'playwright';
 import { z } from 'zod';
 import {
   type ApiCredentials,
   ApiCredentialStatus,
   RawCurlCredentials,
 } from '../../../apiCredentials/base.js';
-import { Service, SimpleServiceSession, type ServiceSession } from '../base.js';
+import { Service, type ServiceSession } from '../base.js';
 import { parseLoginFlowParams, type LoginFlow, type LoginFlowClass } from './base.js';
+import { CaptureSession } from './captureSession.js';
 
 /** A cookie reduced to what goes into a `Cookie` header. */
 interface CookiePair {
@@ -210,6 +211,10 @@ function buildCookieCredentials(cookies: readonly CookiePair[]): ApiCredentials 
   return new RawCurlCredentials(['-H', `Cookie: ${formatCookieHeaderValue(cookies)}`]);
 }
 
+function quoteCookieKeys(cookieKeys: readonly string[]): string {
+  return cookieKeys.map((cookieKey) => `'${cookieKey}'`).join(', ');
+}
+
 function setCookieHeaderValues(headers: readonly { name: string; value: string }[]): string[] {
   return headers
     .filter((header) => header.name.toLowerCase() === 'set-cookie')
@@ -222,39 +227,6 @@ function setCookieHeaderValues(headers: readonly { name: string; value: string }
  */
 const EXISTING_COOKIE_CHECK_INTERVAL_MS = 1_000;
 
-/** Identity of a page for telling the login page apart: origin and path. */
-function pageIdentity(url: URL): string {
-  return `${url.origin}${url.pathname}`;
-}
-
-const PERMANENT_REDIRECT_STATUSES: readonly number[] = [301, 308];
-
-/**
- * Where a response permanently redirects to, or null when it does not.
- *
- * Only permanent redirects count: they are cacheable, so a site uses them to
- * say that a URL lives somewhere else for everybody (apex to `www`, http to
- * https), never to send a signed-in user on their way.
- */
-function permanentRedirectTarget(
-  status: number,
-  headers: readonly { name: string; value: string }[],
-  responseUrl: URL
-): URL | null {
-  if (!PERMANENT_REDIRECT_STATUSES.includes(status)) {
-    return null;
-  }
-  const location = headers.find((header) => header.name.toLowerCase() === 'location')?.value;
-  if (location === undefined) {
-    return null;
-  }
-  try {
-    return new URL(location, responseUrl);
-  } catch {
-    return null;
-  }
-}
-
 /**
  * One run of the flow. A jar remembers the cookies as responses arrive; all
  * this adds is which names the service asked for, and the rule that the login
@@ -264,16 +236,11 @@ function permanentRedirectTarget(
  * or imported from Chrome — never sees those cookies set, so the session also
  * takes them from the browser itself once the page shows a signed-in session.
  */
-class CookieCaptureSession extends SimpleServiceSession {
+class CookieCaptureSession extends CaptureSession {
   private readonly jar: CookieJar;
   private readonly cookieUrl: URL;
   private readonly cookieKeys: readonly string[];
   private lastExistingCookieCheckAt = 0;
-  /**
-   * The login page under every URL it is known by: the registered login URL,
-   * and wherever that permanently redirects to.
-   */
-  private loginPageUrls: readonly URL[];
 
   constructor(
     service: Service,
@@ -281,120 +248,76 @@ class CookieCaptureSession extends SimpleServiceSession {
     cookieUrl: URL,
     cookieKeys: readonly string[]
   ) {
-    super(service, appNamePrefix);
+    super(
+      service,
+      appNamePrefix,
+      cookieUrl,
+      `the ${cookieKeys.length === 1 ? 'cookie' : 'cookies'} ${quoteCookieKeys(cookieKeys)}`
+    );
     this.jar = new CookieJar(cookieUrl);
     this.cookieUrl = cookieUrl;
     this.cookieKeys = cookieKeys;
-    this.loginPageUrls = [new URL(service.loginUrl)];
-  }
-
-  private isLoginPage(url: URL): boolean {
-    return this.loginPageUrls.some(
-      (loginPageUrl) => pageIdentity(loginPageUrl) === pageIdentity(url)
-    );
-  }
-
-  /**
-   * A login URL that permanently redirects is the same login page under
-   * another address, possibly on another host. Without this, a signed-in
-   * browser that ends up on that host would never be recognized as back on
-   * the service, and a stale one parked on the redirected login page would
-   * pass for having left it.
-   */
-  private rememberLoginPageRedirect(
-    status: number,
-    headers: readonly { name: string; value: string }[],
-    responseUrl: URL
-  ): void {
-    if (!this.isLoginPage(responseUrl)) {
-      return;
-    }
-    const target = permanentRedirectTarget(status, headers, responseUrl);
-    if (target !== null && !this.isLoginPage(target)) {
-      this.loginPageUrls = [...this.loginPageUrls, target];
-    }
   }
 
   protected async getApiCredentialsFromResponse(
     response: Response
   ): Promise<ApiCredentials | null> {
     const headers = await response.headersArray();
-    const responseUrl = new URL(response.url());
-    this.rememberLoginPageRedirect(response.status(), headers, responseUrl);
-    this.jar.accept(setCookieHeaderValues(headers), responseUrl);
+    this.jar.accept(setCookieHeaderValues(headers), new URL(response.url()));
     if (!this.cookieKeys.every((cookieKey) => this.jar.has(cookieKey))) {
       return null;
     }
     return buildCookieCredentials(this.jar.cookiesNamed(this.cookieKeys));
   }
 
-  /**
-   * Whether the page shows a session that is already signed in: it is back on
-   * the service, and not on the login page.
-   *
-   * A cookie the browser started out with can be stale server-side, and taking
-   * it the moment the page opens would store a dead credential without the
-   * user ever seeing a login page. An established session redirects away from
-   * the login page; a stale one stays there, the user signs in, and the fresh
-   * cookie arrives through `Set-Cookie` as usual. Off the service altogether
-   * the browser is commonly on an identity provider, mid-login.
-   *
-   * The service is the origin of the login page, under any of its addresses,
-   * or of the cookie URL.
-   */
-  private hasLeftLoginPageForService(page: Page): boolean {
-    let pageUrl: URL;
-    try {
-      pageUrl = new URL(page.url());
-    } catch {
-      return false;
-    }
-    const serviceOrigins = [
-      ...this.loginPageUrls.map((loginPageUrl) => loginPageUrl.origin),
-      this.cookieUrl.origin,
-    ];
-    return serviceOrigins.includes(pageUrl.origin) && !this.isLoginPage(pageUrl);
+  /** The cookies the browser would send to the cookie URL. */
+  private async readBrowserCookies(page: Page): Promise<readonly CookiePair[]> {
+    const browserCookies = await page.context().cookies(this.cookieUrl.href);
+    return browserCookies
+      .filter((cookie) => cookie.value !== '')
+      .map(({ name, value }) => ({ name, value }));
   }
 
   /**
    * Take the cookies the browser already holds, for a session that was signed
    * in before the login started and so never has them set again.
    *
+   * Only once the page has left the login page for the service: a cookie the
+   * browser started out with can be stale server-side, and taking it the
+   * moment the page opens would store a dead credential without the user ever
+   * seeing a login page.
+   *
    * The browser's cookie store is read rather than `document.cookie`, because
    * session cookies are commonly HttpOnly. It already reflects every
    * `Set-Cookie` of this login, deletions included, and only holds cookies
    * that apply to the cookie URL — the same rules the jar follows.
    */
-  override async whileWaitingForLogin(page: Page): Promise<void> {
+  protected override async lookForCredentials(page: Page): Promise<ApiCredentials | null> {
     if (
       this.apiCredentials !== null ||
       Date.now() - this.lastExistingCookieCheckAt < EXISTING_COOKIE_CHECK_INTERVAL_MS ||
       !this.hasLeftLoginPageForService(page)
     ) {
-      return;
+      return null;
     }
     this.lastExistingCookieCheckAt = Date.now();
 
-    let browserCookies: readonly Cookie[];
+    let browserCookies: readonly CookiePair[];
     try {
-      browserCookies = await page.context().cookies(this.cookieUrl.href);
+      browserCookies = await this.readBrowserCookies(page);
     } catch {
       // The browser is going away; the wait loop notices that by itself.
-      return;
+      return null;
     }
-    const namedCookies = browserCookies.filter(
-      (cookie) => this.cookieKeys.includes(cookie.name) && cookie.value !== ''
-    );
+    const namedCookies = browserCookies.filter((cookie) => this.cookieKeys.includes(cookie.name));
     if (
       !this.cookieKeys.every((cookieKey) =>
         namedCookies.some((cookie) => cookie.name === cookieKey)
       )
     ) {
-      return;
+      return null;
     }
-    const credentials = buildCookieCredentials(
-      namedCookies.map(({ name, value }) => ({ name, value }))
-    );
+    const credentials = buildCookieCredentials(namedCookies);
 
     // A service that can check credentials gets to turn down a stale session
     // the page did not give away. Most cannot, and say Unknown.
@@ -402,14 +325,15 @@ class CookieCaptureSession extends SimpleServiceSession {
     try {
       status = await this.service.checkApiCredentials(credentials);
     } catch {
-      return;
+      return null;
     }
-    if (status === ApiCredentialStatus.Invalid) {
-      return;
-    }
+    return status === ApiCredentialStatus.Invalid ? null : credentials;
+  }
 
-    // A response may have completed the login while this was being read.
-    this.apiCredentials ??= credentials;
+  /** The session cookie is among the browser's, if not under the registered name. */
+  protected override async findOtherPageCredentials(page: Page): Promise<ApiCredentials | null> {
+    const cookies = await this.readBrowserCookies(page);
+    return cookies.length === 0 ? null : buildCookieCredentials(cookies);
   }
 }
 
@@ -438,6 +362,12 @@ export class CookieCaptureLoginFlow implements LoginFlow {
     'target is taken to be the login page under another address, so a login URL',
     'that moves to another host, such as "www", works as well.',
     '',
+    'When the cookies do not turn up, the browser offers an "I\'m signed in!"',
+    'button after a while. Pressing it stores the Authorization header the page',
+    'itself sends to the base API URL, or else every cookie that applies to the',
+    'cookie URL. Closing the browser instead reports which cookies the login was',
+    'waiting for.',
+    '',
     'Example:',
     '  $ latchkey services register my-intranet \\',
     '      --base-api-url="https://intranet.example.com/api/" \\',
@@ -455,7 +385,7 @@ export class CookieCaptureLoginFlow implements LoginFlow {
   }
 
   describe(loginUrl: string): string {
-    const quotedKeys = this.params.cookieKeys.map((cookieKey) => `'${cookieKey}'`).join(', ');
+    const quotedKeys = quoteCookieKeys(this.params.cookieKeys);
     return (
       `\`latchkey auth browser\` opens ${loginUrl} and stores the ${quotedKeys} ` +
       `cookies of ${this.params.cookieUrl ?? loginUrl} as the credentials once they are set.`
