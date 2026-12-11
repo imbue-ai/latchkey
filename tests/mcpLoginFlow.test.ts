@@ -12,6 +12,7 @@ import {
 } from '../src/apiCredentials/base.js';
 import { resetAsyncSubprocessRunner, setAsyncSubprocessRunner } from '../src/curl.js';
 import { EncryptedStorage } from '../src/encryptedStorage.js';
+import * as oauthUtils from '../src/oauthUtils.js';
 import { LoginFailedError, PrepareInputInvalidError } from '../src/services/core/base.js';
 import { LoginFlowParamsInvalidError } from '../src/services/core/loginFlows/base.js';
 import { LOGIN_FLOWS, resolveLoginFlow } from '../src/services/core/loginFlows/registry.js';
@@ -319,54 +320,62 @@ describe('McpLoginFlow', () => {
     expect(credentials.statePayload).toBe(statePayload);
   });
 
-  // Stands in for the user approving: delivers the code to the loopback
-  // callback, whose port is the last segment of the state.
-  function approveLoginInBrowser(): { authorizationUrl: () => URL | undefined } {
-    let authorizationUrl: URL | undefined;
-    vi.spyOn(systemBrowser, 'openInSystemBrowser').mockImplementation(async (url) => {
-      authorizationUrl = new URL(url);
-      const state = authorizationUrl.searchParams.get('state')!;
-      const port = state.split('.').pop()!;
-      await Promise.any(
-        ['127.0.0.1', '[::1]'].map((host) =>
-          fetch(`http://${host}:${port}/oauth2callback?code=code-1&state=${state}`)
-        )
-      );
+  const LOOPBACK_REDIRECT_URI = 'http://localhost:12345/oauth2callback';
+
+  // Stands in for the user approving in the browser.
+  function approveLoginInBrowser() {
+    vi.spyOn(oauthUtils, 'startOAuthCallbackServer').mockResolvedValue({
+      port: 12345,
+      codePromise: Promise.resolve('code-1'),
+      state: 'random-prefix.12345',
     });
-    return { authorizationUrl: () => authorizationUrl };
+    return vi.spyOn(systemBrowser, 'openInSystemBrowser').mockResolvedValue(undefined);
   }
 
-  function answerRegistrationAndTokenRequests(): { requestedUrls: string[] } {
-    const requestedUrls: string[] = [];
+  function answerRegistrationAndTokenRequests(): { url: string; body: string }[] {
+    const requests: { url: string; body: string }[] = [];
     setAsyncSubprocessRunner((args) => {
       const url = args[args.length - 1]!;
-      requestedUrls.push(url);
+      requests.push({ url, body: args[args.indexOf('-d') + 1]! });
       const stdout =
         url === PARAMS.registrationEndpoint
-          ? '{"client_id":"new-client"}\n201'
+          ? '{"client_id":"new-client","client_secret":"new-secret"}\n201'
           : JSON.stringify({ access_token: 'access-2', refresh_token: 'refresh-2' });
       return Promise.resolve({ returncode: 0, stdout: Buffer.from(stdout), stderr: '' });
     });
-    return { requestedUrls };
+    return requests;
   }
 
   // The client of an earlier login was registered for that login's loopback
   // port, which a server matching redirect URIs exactly refuses on a new one.
   it('registers a new client when logging in again on a new loopback port', async () => {
     const service = registerService(new McpLoginFlow(PARAMS));
-    const browser = approveLoginInBrowser();
-    const { requestedUrls } = answerRegistrationAndTokenRequests();
+    const openInBrowser = approveLoginInBrowser();
+    const requests = answerRegistrationAndTokenRequests();
 
     const result = await service.getSession!('latchkey').login(
       new EncryptedStorage(TEST_ENCRYPTION_KEY),
       {},
-      new OAuthCredentials('old-client', '', 'access-1', 'refresh-1'),
+      new OAuthCredentials('old-client', 'old-secret', 'access-1', 'refresh-1'),
       { systemBrowser: true }
     );
 
-    expect(requestedUrls).toEqual([PARAMS.registrationEndpoint, PARAMS.tokenEndpoint]);
-    expect(browser.authorizationUrl()?.searchParams.get('client_id')).toBe('new-client');
-    expect((result.credentials as OAuthCredentials).clientId).toBe('new-client');
+    expect(requests.map((request) => request.url)).toEqual([
+      PARAMS.registrationEndpoint,
+      PARAMS.tokenEndpoint,
+    ]);
+    const registration = JSON.parse(requests[0]!.body) as { redirect_uris: string[] };
+    expect(registration.redirect_uris).toEqual([LOOPBACK_REDIRECT_URI]);
+    const authorizationUrl = new URL(openInBrowser.mock.calls[0]![0]);
+    expect(authorizationUrl.searchParams.get('client_id')).toBe('new-client');
+    expect(authorizationUrl.searchParams.get('redirect_uri')).toBe(LOOPBACK_REDIRECT_URI);
+    const tokenRequestBody = new URLSearchParams(requests[1]!.body);
+    expect(tokenRequestBody.get('client_id')).toBe('new-client');
+    expect(tokenRequestBody.get('client_secret')).toBe('new-secret');
+    expect(tokenRequestBody.get('redirect_uri')).toBe(LOOPBACK_REDIRECT_URI);
+    const credentials = result.credentials as OAuthCredentials;
+    expect(credentials.clientId).toBe('new-client');
+    expect(credentials.clientSecret).toBe('new-secret');
   });
 
   it.each([
@@ -394,8 +403,8 @@ describe('McpLoginFlow', () => {
       new OAuthCredentials('old-client', '', 'access-1', 'refresh-1'),
     ],
   ])('keeps the client when %s', async (_label, flow, oldCredentials) => {
-    const browser = approveLoginInBrowser();
-    const { requestedUrls } = answerRegistrationAndTokenRequests();
+    const openInBrowser = approveLoginInBrowser();
+    const requests = answerRegistrationAndTokenRequests();
 
     const result = await registerService(flow).getSession!('latchkey').login(
       new EncryptedStorage(TEST_ENCRYPTION_KEY),
@@ -404,8 +413,9 @@ describe('McpLoginFlow', () => {
       { systemBrowser: true }
     );
 
-    expect(requestedUrls).toEqual([PARAMS.tokenEndpoint]);
-    expect(browser.authorizationUrl()?.searchParams.get('client_id')).toBe('old-client');
+    expect(requests.map((request) => request.url)).toEqual([PARAMS.tokenEndpoint]);
+    const authorizationUrl = new URL(openInBrowser.mock.calls[0]![0]);
+    expect(authorizationUrl.searchParams.get('client_id')).toBe('old-client');
     expect((result.credentials as OAuthCredentials).clientId).toBe('old-client');
   });
 

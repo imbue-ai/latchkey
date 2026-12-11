@@ -488,8 +488,7 @@ export class RemoteMcpSession extends ServiceSession {
    */
   private async resolveClient(
     oldCredentials: ApiCredentials | undefined,
-    redirectUri: string,
-    isRedirectUriPrepared: boolean
+    redirectUri: string
   ): Promise<ClientRegistrationResponse> {
     const { registrationEndpoint } = this.connection.oauth;
     if (oldCredentials instanceof OAuthCredentials && oldCredentials.clientId) {
@@ -497,7 +496,7 @@ export class RemoteMcpSession extends ServiceSession {
       // and some servers (e.g. Buildkite) match the redirect URI exactly: on a
       // new port, such a client is replaced rather than reused.
       const isFromEarlierLoopbackLogin =
-        oldCredentials.accessToken !== undefined && !isRedirectUriPrepared;
+        oldCredentials.accessToken !== undefined && oldCredentials.redirectUri === undefined;
       if (!isFromEarlierLoopbackLogin || registrationEndpoint === undefined) {
         return { client_id: oldCredentials.clientId, client_secret: oldCredentials.clientSecret };
       }
@@ -540,11 +539,7 @@ export class RemoteMcpSession extends ServiceSession {
       const redirectUriOverride = readRedirectUriOverride(oldCredentials);
       const redirectUri = redirectUriOverride ?? buildLoopbackRedirectUri(port);
 
-      const client = await this.resolveClient(
-        oldCredentials,
-        redirectUri,
-        redirectUriOverride !== undefined
-      );
+      const client = await this.resolveClient(oldCredentials, redirectUri);
       const clientId = client.client_id;
 
       const codeVerifier = generateCodeVerifier();
