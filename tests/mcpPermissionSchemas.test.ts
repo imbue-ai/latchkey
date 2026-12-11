@@ -158,24 +158,14 @@ describe('fetchMcpTools', () => {
 });
 
 describe('buildMcpPermissionSchemas', () => {
-  it('names four schemas after the service', () => {
-    const schemas = buildMcpPermissionSchemas('my-mcp', MCP_ENDPOINT, TOOLS);
+  let tempDir: string;
 
-    expect(Object.keys(schemas)).toEqual([
-      'my-mcp-api',
-      'my-mcp-session',
-      'my-mcp-read-all',
-      'my-mcp-write-all',
-    ]);
-    expect(schemas['my-mcp-api']).toEqual({
-      $comment: 'Identifies requests to the my-mcp MCP server (https://mcp.example.com/mcp).',
-      properties: {
-        domain: { const: 'mcp.example.com' },
-        port: { const: 443 },
-        path: { type: 'string', pattern: '^/mcp(/[A-Za-z0-9_-]+)*/?$' },
-      },
-      required: ['domain', 'port', 'path'],
-    });
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'latchkey-mcp-schemas-test-'));
+  });
+
+  afterEach(() => {
+    rmSync(tempDir, { recursive: true, force: true });
   });
 
   it.each([
@@ -188,12 +178,6 @@ describe('buildMcpPermissionSchemas', () => {
     );
   });
 
-  it('generates nothing for an endpoint with query parameters', () => {
-    expect(() =>
-      buildMcpPermissionSchemas('my-mcp', `${MCP_ENDPOINT}?read_only=true`, TOOLS)
-    ).toThrow(McpToolMarksInsufficientError);
-  });
-
   it('names the tools that carry no mark', () => {
     const tools = [...TOOLS, { name: 'unmarked', isReadOnly: undefined }];
 
@@ -201,203 +185,34 @@ describe('buildMcpPermissionSchemas', () => {
       '1 of its 4 tools carry no `readOnlyHint` (unmarked).'
     );
   });
-});
 
-describe('the generated schemas, as permission rules', () => {
-  let tempDir: string;
-
-  beforeEach(() => {
-    tempDir = mkdtempSync(join(tmpdir(), 'latchkey-mcp-schemas-test-'));
-  });
-
-  afterEach(() => {
-    rmSync(tempDir, { recursive: true, force: true });
-  });
-
-  function buildPostRequest(url: string, body: object): Request {
-    return parseCurlArgs([
+  /** Whether a rule that grants only the given schema permits a call of the tool. */
+  function isToolPermitted(schemaName: string, toolName: string): Promise<boolean> {
+    const configPath = join(tempDir, 'permissions.json');
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        schemas: buildMcpPermissionSchemas('my-mcp', MCP_ENDPOINT, TOOLS),
+        rules: [{ 'my-mcp-api': [schemaName] }],
+      })
+    );
+    const message = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: toolName } };
+    const request = parseCurlArgs([
       '-X',
       'POST',
       '-H',
       'Content-Type: application/json',
       '-d',
-      JSON.stringify(body),
-      url,
+      JSON.stringify(message),
+      MCP_ENDPOINT,
     ]);
+    return checkPermission(request, configPath);
   }
 
-  function isPermitted(
-    allowed: readonly string[],
-    body: object,
-    options: {
-      readonly endpoint?: string;
-      /** Where the request goes. The endpoint, unless given. */
-      readonly url?: string;
-      readonly tools?: readonly McpTool[];
-    } = {}
-  ): Promise<boolean> {
-    const endpoint = options.endpoint ?? MCP_ENDPOINT;
-    writeFileSync(
-      join(tempDir, 'my-mcp.json'),
-      JSON.stringify({
-        schemas: buildMcpPermissionSchemas('my-mcp', endpoint, options.tools ?? TOOLS),
-      })
-    );
-    const configPath = join(tempDir, 'permissions.json');
-    writeFileSync(
-      configPath,
-      JSON.stringify({ include: ['my-mcp.json'], rules: [{ 'my-mcp-api': allowed }] })
-    );
-    return checkPermission(buildPostRequest(options.url ?? endpoint, body), configPath);
-  }
-
-  const toolCall = (name: string): object => ({
-    jsonrpc: '2.0',
-    id: 1,
-    method: 'tools/call',
-    params: { name, arguments: {} },
-  });
-  const toolsList = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
-
-  it('lets read-all run the read-only tools and the session messages only', async () => {
-    expect(await isPermitted(['my-mcp-read-all'], toolCall('list_items'))).toBe(true);
-    expect(await isPermitted(['my-mcp-read-all'], toolCall('get_item'))).toBe(true);
-    expect(await isPermitted(['my-mcp-read-all'], toolsList)).toBe(true);
-    expect(await isPermitted(['my-mcp-read-all'], toolCall('delete_item'))).toBe(false);
-    expect(await isPermitted(['my-mcp-read-all'], toolCall('added_later'))).toBe(false);
-  });
-
-  it('lets write-all run the other tools and the session messages only', async () => {
-    expect(await isPermitted(['my-mcp-write-all'], toolCall('delete_item'))).toBe(true);
-    expect(await isPermitted(['my-mcp-write-all'], toolsList)).toBe(true);
-    expect(await isPermitted(['my-mcp-write-all'], toolCall('list_items'))).toBe(false);
-  });
-
-  it('lets session run no tool', async () => {
-    expect(await isPermitted(['my-mcp-session'], toolsList)).toBe(true);
-    expect(await isPermitted(['my-mcp-session'], toolCall('list_items'))).toBe(false);
-  });
-
-  it('refuses a request that is not one well-formed message', async () => {
-    const all = ['my-mcp-read-all', 'my-mcp-write-all'];
-
-    expect(await isPermitted(all, [toolCall('list_items')])).toBe(false);
-    expect(await isPermitted(all, { method: 'tools/call' })).toBe(false);
-    expect(await isPermitted(all, { method: 'tools/call', params: {} })).toBe(false);
-    expect(await isPermitted(all, { method: 'tools/call', params: { name: 1 } })).toBe(false);
-    expect(await isPermitted(all, { method: 'sampling/createMessage' })).toBe(false);
-    expect(await isPermitted(all, { params: { name: 'list_items' } })).toBe(false);
-    expect(
-      await checkPermission(
-        parseCurlArgs([
-          '-X',
-          'PUT',
-          '-H',
-          'Content-Type: application/json',
-          '-d',
-          JSON.stringify(toolsList),
-          MCP_ENDPOINT,
-        ]),
-        join(tempDir, 'permissions.json')
-      )
-    ).toBe(false);
-  });
-
-  it('refuses everything without a permission', async () => {
-    expect(await isPermitted([], toolsList)).toBe(false);
-  });
-
-  it('matches the MCP endpoint and the plain paths beneath it', async () => {
-    const readAll = ['my-mcp-read-all'];
-    const call = toolCall('list_items');
-    const isPermittedAt = (path: string): Promise<boolean> =>
-      isPermitted(readAll, call, { url: `https://mcp.example.com${path}` });
-
-    expect(await isPermittedAt('/mcp/')).toBe(true);
-    expect(await isPermittedAt('/mcp/docs/AbC_1-2')).toBe(true);
-    expect(await isPermittedAt('/other')).toBe(false);
-    expect(await isPermittedAt('/mcpx')).toBe(false);
-    expect(await isPermittedAt('/mcp/../other')).toBe(false);
-    expect(await isPermittedAt('/mcp/a%2Fb')).toBe(false);
-    expect(await isPermittedAt('/mcp/a.b')).toBe(false);
-    expect(await isPermittedAt('/mcp//other')).toBe(false);
-    expect(await isPermittedAt('/mcp?read_only=false')).toBe(false);
-    expect(
-      await isPermitted(readAll, toolCall('delete_item'), { url: `${MCP_ENDPOINT}/docs/1` })
-    ).toBe(false);
-  });
-
-  it('matches nothing beneath an endpoint at the root', async () => {
-    const readAll = ['my-mcp-read-all'];
-    const call = toolCall('list_items');
-    const endpoint = 'https://mcp.example.com/';
-
-    expect(await isPermitted(readAll, call, { endpoint })).toBe(true);
-    expect(await isPermitted(readAll, call, { endpoint, url: 'https://mcp.example.com' })).toBe(
-      true
-    );
-    expect(
-      await isPermitted(readAll, call, { endpoint, url: 'https://mcp.example.com/token' })
-    ).toBe(false);
-  });
-
-  it('takes the endpoint path literally', async () => {
-    const readAll = ['my-mcp-read-all'];
-    const call = toolCall('list_items');
-    const endpoint = 'https://mcp.example.com/api.v1/mcp';
-
-    expect(await isPermitted(readAll, call, { endpoint })).toBe(true);
-    expect(
-      await isPermitted(readAll, call, { endpoint, url: 'https://mcp.example.com/apiXv1/mcp' })
-    ).toBe(false);
-  });
-
-  it.each([
-    ['port', 'http://localhost:3002/mcp'],
-    ['path', 'http://localhost:3001/other/mcp'],
-  ])(
-    'tells a second server on the same host apart by its %s',
-    async (_difference, secondEndpoint) => {
-      const firstEndpoint = 'http://localhost:3001/mcp';
-      const configPath = join(tempDir, 'permissions.json');
-      writeFileSync(
-        configPath,
-        JSON.stringify({
-          schemas: {
-            ...buildMcpPermissionSchemas('first', firstEndpoint, TOOLS),
-            ...buildMcpPermissionSchemas('second', secondEndpoint, [
-              { name: 'send_item', isReadOnly: false },
-            ]),
-          },
-          rules: [{ 'first-api': ['first-read-all'] }, { 'second-api': ['second-write-all'] }],
-        })
-      );
-      const isPermittedAt = (url: string, body: object): Promise<boolean> =>
-        checkPermission(buildPostRequest(url, body), configPath);
-
-      expect(await isPermittedAt(firstEndpoint, toolCall('list_items'))).toBe(true);
-      expect(await isPermittedAt(secondEndpoint, toolCall('send_item'))).toBe(true);
-      expect(await isPermittedAt(firstEndpoint, toolCall('send_item'))).toBe(false);
-      expect(await isPermittedAt(secondEndpoint, toolCall('list_items'))).toBe(false);
-    }
-  );
-
-  it('matches an endpoint on the default port of its protocol', async () => {
-    const endpoint = 'http://mcp.example.com/mcp';
-
-    expect(await isPermitted(['my-mcp-read-all'], toolsList, { endpoint })).toBe(true);
-    expect(
-      await isPermitted(['my-mcp-read-all'], toolsList, {
-        endpoint,
-        url: 'http://mcp.example.com:8080/mcp',
-      })
-    ).toBe(false);
-  });
-
-  it('leaves a group without tools with the session messages', async () => {
-    const tools = [{ name: 'delete_item', isReadOnly: false }];
-
-    expect(await isPermitted(['my-mcp-read-all'], toolsList, { tools })).toBe(true);
-    expect(await isPermitted(['my-mcp-read-all'], toolCall('delete_item'), { tools })).toBe(false);
+  it('puts the tools marked as read-only under read-all and the others under write-all', async () => {
+    expect(await isToolPermitted('my-mcp-read-all', 'list_items')).toBe(true);
+    expect(await isToolPermitted('my-mcp-read-all', 'delete_item')).toBe(false);
+    expect(await isToolPermitted('my-mcp-write-all', 'delete_item')).toBe(true);
+    expect(await isToolPermitted('my-mcp-write-all', 'list_items')).toBe(false);
   });
 });

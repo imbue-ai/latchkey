@@ -1,6 +1,5 @@
 /**
- * Permission schemas for an MCP server, generated from its tool list and shaped
- * like the ones Detent ships for the built-in MCP services.
+ * Permission schemas for an MCP server, generated from its tool list.
  *
  * Every tool call is a POST to one endpoint, so only the tool name in the body
  * tells what a request does. The server's `readOnlyHint` marks sort the tools
@@ -8,6 +7,7 @@
  * nothing is generated unless the server marks every tool.
  */
 
+import { buildMcpSchemas } from '@imbue-ai/detent';
 import { z } from 'zod';
 import type { ApiCredentials } from '../../apiCredentials/base.js';
 import { runCapturedAsync, type CurlResult } from '../../curl.js';
@@ -141,59 +141,6 @@ export async function fetchMcpTools(
   return parseMcpTools(stdout.slice(0, separatorIndex));
 }
 
-// The messages every MCP client needs, whatever tools it may call. The same
-// list as in Detent's built-in `-session` schemas.
-const SESSION_METHODS = [
-  'initialize',
-  'notifications/initialized',
-  'notifications/cancelled',
-  'ping',
-  'tools/list',
-  'prompts/list',
-  'prompts/get',
-  'resources/list',
-  'resources/read',
-  'resources/templates/list',
-  'resources/subscribe',
-  'resources/unsubscribe',
-  'completion/complete',
-  'logging/setLevel',
-] as const;
-
-const SESSION_BODY = {
-  type: 'object',
-  properties: { method: { enum: SESSION_METHODS } },
-  required: ['method'],
-};
-
-function buildToolCallBody(toolNames: readonly string[]): object {
-  return {
-    type: 'object',
-    properties: {
-      method: { const: 'tools/call' },
-      params: {
-        type: 'object',
-        properties: { name: { enum: toolNames } },
-        required: ['name'],
-      },
-    },
-    required: ['method', 'params'],
-  };
-}
-
-// Some servers redirect a call to a path beneath their endpoint (Superhuman
-// Docs: `<endpoint>/docs/<id>`), so those paths match too. Their segments are
-// plain names, which a server cannot resolve to another path (`..`, an encoded
-// slash). An endpoint at the root has the whole host beneath it, so it only
-// matches itself.
-function buildEndpointPathPattern(endpointPath: string): string {
-  const path = endpointPath.replace(/\/+$/, '');
-  if (path === '') {
-    return '^/?$';
-  }
-  return `^${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(/[A-Za-z0-9_-]+)*/?$`;
-}
-
 function ensureToolMarksAreSufficient(tools: readonly McpTool[]): void {
   if (tools.length === 0) {
     throw new McpToolMarksInsufficientError('it lists no tools.');
@@ -213,8 +160,9 @@ function ensureToolMarksAreSufficient(tools: readonly McpTool[]): void {
 }
 
 /**
- * Four schemas, named after the service: `-api`, `-session`, `-read-all` and
- * `-write-all`. Throws `McpToolMarksInsufficientError` unless every tool is marked.
+ * The schemas Detent builds for an MCP server: `-api`, `-session`, `-read-all`
+ * (the tools marked as read-only) and `-write-all` (the other tools). Throws
+ * `McpToolMarksInsufficientError` unless every tool is marked.
  */
 export function buildMcpPermissionSchemas(
   serviceName: string,
@@ -222,54 +170,10 @@ export function buildMcpPermissionSchemas(
   tools: readonly McpTool[]
 ): Record<string, object> {
   ensureToolMarksAreSufficient(tools);
-  const { hostname, port, protocol, pathname, search, origin } = new URL(mcpEndpoint);
-  // A query can change what a tool does (Supabase's `read_only`), and a request
-  // can repeat a parameter, so a schema cannot hold a request to the same query.
-  if (search !== '') {
-    throw new McpToolMarksInsufficientError('its endpoint carries query parameters.');
-  }
-  const readToolNames = tools.filter((tool) => tool.isReadOnly === true).map(({ name }) => name);
-  const writeToolNames = tools.filter((tool) => tool.isReadOnly === false).map(({ name }) => name);
-
-  const path = { type: 'string', pattern: buildEndpointPathPattern(pathname) };
-  const buildSchema = (comment: string, parsedBody: object): object => ({
-    $comment: comment,
-    properties: { method: { const: 'POST' }, path, queryParams: { const: {} }, parsedBody },
-    required: ['method', 'path', 'parsedBody'],
+  return buildMcpSchemas({
+    serviceName,
+    endpoint: mcpEndpoint,
+    readOnlyTools: tools.filter((tool) => tool.isReadOnly === true).map(({ name }) => name),
+    otherTools: tools.filter((tool) => tool.isReadOnly === false).map(({ name }) => name),
   });
-  // An empty `enum` is not a valid schema, so a group without tools is left
-  // with the session messages only.
-  const buildToolsSchema = (comment: string, toolNames: readonly string[]): object =>
-    buildSchema(comment, {
-      type: 'object',
-      anyOf: [SESSION_BODY, ...(toolNames.length > 0 ? [buildToolCallBody(toolNames)] : [])],
-    });
-
-  return {
-    // A host can hold several MCP servers, on other ports or paths, so the
-    // port and the path are part of what identifies this one.
-    [`${serviceName}-api`]: {
-      $comment: `Identifies requests to the ${serviceName} MCP server (${origin}${pathname}).`,
-      properties: {
-        domain: { const: hostname },
-        port: { const: port === '' ? (protocol === 'https:' ? 443 : 80) : Number(port) },
-        path,
-      },
-      required: ['domain', 'port', 'path'],
-    },
-    [`${serviceName}-session`]: buildSchema(
-      'Open and maintain an MCP session: initialize, list tools/prompts/resources, ping, and ' +
-        'send notifications. Required for any MCP client to function.',
-      SESSION_BODY
-    ),
-    [`${serviceName}-read-all`]: buildToolsSchema(
-      "Run the tools the server marks as read-only. The marks are the server's own and are " +
-        'not verified. Plus the MCP session handshake.',
-      readToolNames
-    ),
-    [`${serviceName}-write-all`]: buildToolsSchema(
-      'Run the tools the server does not mark as read-only. Plus the MCP session handshake.',
-      writeToolNames
-    ),
-  };
 }

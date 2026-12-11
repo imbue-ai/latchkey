@@ -2,6 +2,7 @@
  * CLI command implementations with dependency injection for testability.
  */
 
+import { McpEndpointError } from '@imbue-ai/detent';
 import { Command } from 'commander';
 import { existsSync, statSync, unlinkSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -840,6 +841,7 @@ export function registerCommands(program: Command, deps: CliDependencies): void 
           error instanceof NotAnMcpServiceError ||
           error instanceof AmbiguousAccountError ||
           error instanceof ApiCredentialsUsageError ||
+          error instanceof McpEndpointError ||
           error instanceof McpToolListError ||
           error instanceof McpToolMarksInsufficientError
         ) {

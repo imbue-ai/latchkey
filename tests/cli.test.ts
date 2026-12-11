@@ -810,13 +810,16 @@ describe('CLI commands with dependency injection', () => {
       resetAsyncSubprocessRunner();
     });
 
-    function createDependenciesWithMcpService(storedCredentials: object): CliDependencies {
+    function createDependenciesWithMcpService(
+      storedCredentials: object,
+      mcpEndpoint = 'https://mcp.example.com/mcp'
+    ): CliDependencies {
       writeSecureFile(
         join(tempDir, 'credentials.json'),
         JSON.stringify(nestAccounts({ 'my-mcp': storedCredentials }))
       );
       const flow = new McpLoginFlow({
-        mcpEndpoint: 'https://mcp.example.com/mcp',
+        mcpEndpoint,
         tokenEndpoint: 'https://auth.example.com/token',
         registrationEndpoint: 'https://auth.example.com/register',
       });
@@ -869,6 +872,19 @@ describe('CLI commands with dependency injection', () => {
         'Error: Cannot tell which tools of the MCP server only read: 1 of its 1 tools carry no ' +
           '`readOnlyHint` (list_items).',
       ]);
+      expect(exitCode).toBe(1);
+    });
+
+    it('prints no config for an endpoint that Detent builds no schemas for', async () => {
+      answerToolsListWith([{ name: 'list_items', annotations: { readOnlyHint: true } }]);
+
+      await runCommand(
+        ['services', 'permission-schemas', 'my-mcp'],
+        createDependenciesWithMcpService(bearerToken, 'https://mcp.example.com/mcp?read_only=true')
+      );
+
+      expect(logs).toEqual([]);
+      expect(errorLogs[0]).toContain('query parameters');
       expect(exitCode).toBe(1);
     });
 
