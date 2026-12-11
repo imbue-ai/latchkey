@@ -346,8 +346,8 @@ describe('McpLoginFlow', () => {
     return requests;
   }
 
-  // The client of an earlier login was registered for that login's loopback
-  // port, which a server matching redirect URIs exactly refuses on a new one.
+  // An earlier login's client is tied to that login's local port, and some
+  // servers refuse it on the new port this login gets.
   it('registers a new client when logging in again on a new loopback port', async () => {
     const service = registerService(new McpLoginFlow(PARAMS));
     const openInBrowser = approveLoginInBrowser();

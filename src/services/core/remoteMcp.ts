@@ -483,8 +483,8 @@ export class RemoteMcpSession extends ServiceSession {
   override readonly supportsSystemBrowser = true;
 
   /**
-   * Reuse a prepared client, or the one an earlier login used when it still
-   * fits this login's redirect URI; register otherwise.
+   * The client to log in with: a prepared one, the one an earlier login used
+   * when it still fits this login's redirect URI, or a newly registered one.
    */
   private async resolveClient(
     oldCredentials: ApiCredentials | undefined,
@@ -492,9 +492,9 @@ export class RemoteMcpSession extends ServiceSession {
   ): Promise<ClientRegistrationResponse> {
     const { registrationEndpoint } = this.connection.oauth;
     if (oldCredentials instanceof OAuthCredentials && oldCredentials.clientId) {
-      // An earlier login registered its client for the loopback port it had,
-      // and some servers (e.g. Buildkite) match the redirect URI exactly: on a
-      // new port, such a client is replaced rather than reused.
+      // A client registered by an earlier login is tied to that login's local
+      // port, and each login gets a new port. Some servers (e.g. Buildkite)
+      // refuse a redirect URI on another port, so such a client is replaced.
       const isFromEarlierLoopbackLogin =
         oldCredentials.accessToken !== undefined && oldCredentials.redirectUri === undefined;
       if (!isFromEarlierLoopbackLogin || registrationEndpoint === undefined) {
