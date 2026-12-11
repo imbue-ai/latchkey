@@ -24,8 +24,9 @@ import {
   ApiCredentialStatus,
   RawCurlCredentials,
 } from '../../../apiCredentials/base.js';
-import { Service, SimpleServiceSession, type ServiceSession } from '../base.js';
+import { Service, type ServiceSession } from '../base.js';
 import { parseLoginFlowParams, type LoginFlow, type LoginFlowClass } from './base.js';
+import { CaptureSession } from './captureSession.js';
 
 /** A cookie reduced to what goes into a `Cookie` header. */
 interface CookiePair {
@@ -222,39 +223,6 @@ function setCookieHeaderValues(headers: readonly { name: string; value: string }
  */
 const EXISTING_COOKIE_CHECK_INTERVAL_MS = 1_000;
 
-/** Identity of a page for telling the login page apart: origin and path. */
-function pageIdentity(url: URL): string {
-  return `${url.origin}${url.pathname}`;
-}
-
-const PERMANENT_REDIRECT_STATUSES: readonly number[] = [301, 308];
-
-/**
- * Where a response permanently redirects to, or null when it does not.
- *
- * Only permanent redirects count: they are cacheable, so a site uses them to
- * say that a URL lives somewhere else for everybody (apex to `www`, http to
- * https), never to send a signed-in user on their way.
- */
-function permanentRedirectTarget(
-  status: number,
-  headers: readonly { name: string; value: string }[],
-  responseUrl: URL
-): URL | null {
-  if (!PERMANENT_REDIRECT_STATUSES.includes(status)) {
-    return null;
-  }
-  const location = headers.find((header) => header.name.toLowerCase() === 'location')?.value;
-  if (location === undefined) {
-    return null;
-  }
-  try {
-    return new URL(location, responseUrl);
-  } catch {
-    return null;
-  }
-}
-
 /**
  * One run of the flow. A jar remembers the cookies as responses arrive; all
  * this adds is which names the service asked for, and the rule that the login
@@ -264,16 +232,11 @@ function permanentRedirectTarget(
  * or imported from Chrome — never sees those cookies set, so the session also
  * takes them from the browser itself once the page shows a signed-in session.
  */
-class CookieCaptureSession extends SimpleServiceSession {
+class CookieCaptureSession extends CaptureSession {
   private readonly jar: CookieJar;
   private readonly cookieUrl: URL;
   private readonly cookieKeys: readonly string[];
   private lastExistingCookieCheckAt = 0;
-  /**
-   * The login page under every URL it is known by: the registered login URL,
-   * and wherever that permanently redirects to.
-   */
-  private loginPageUrls: readonly URL[];
 
   constructor(
     service: Service,
@@ -281,47 +244,17 @@ class CookieCaptureSession extends SimpleServiceSession {
     cookieUrl: URL,
     cookieKeys: readonly string[]
   ) {
-    super(service, appNamePrefix);
+    super(service, appNamePrefix, cookieUrl);
     this.jar = new CookieJar(cookieUrl);
     this.cookieUrl = cookieUrl;
     this.cookieKeys = cookieKeys;
-    this.loginPageUrls = [new URL(service.loginUrl)];
-  }
-
-  private isLoginPage(url: URL): boolean {
-    return this.loginPageUrls.some(
-      (loginPageUrl) => pageIdentity(loginPageUrl) === pageIdentity(url)
-    );
-  }
-
-  /**
-   * A login URL that permanently redirects is the same login page under
-   * another address, possibly on another host. Without this, a signed-in
-   * browser that ends up on that host would never be recognized as back on
-   * the service, and a stale one parked on the redirected login page would
-   * pass for having left it.
-   */
-  private rememberLoginPageRedirect(
-    status: number,
-    headers: readonly { name: string; value: string }[],
-    responseUrl: URL
-  ): void {
-    if (!this.isLoginPage(responseUrl)) {
-      return;
-    }
-    const target = permanentRedirectTarget(status, headers, responseUrl);
-    if (target !== null && !this.isLoginPage(target)) {
-      this.loginPageUrls = [...this.loginPageUrls, target];
-    }
   }
 
   protected async getApiCredentialsFromResponse(
     response: Response
   ): Promise<ApiCredentials | null> {
     const headers = await response.headersArray();
-    const responseUrl = new URL(response.url());
-    this.rememberLoginPageRedirect(response.status(), headers, responseUrl);
-    this.jar.accept(setCookieHeaderValues(headers), responseUrl);
+    this.jar.accept(setCookieHeaderValues(headers), new URL(response.url()));
     if (!this.cookieKeys.every((cookieKey) => this.jar.has(cookieKey))) {
       return null;
     }
@@ -329,36 +262,13 @@ class CookieCaptureSession extends SimpleServiceSession {
   }
 
   /**
-   * Whether the page shows a session that is already signed in: it is back on
-   * the service, and not on the login page.
-   *
-   * A cookie the browser started out with can be stale server-side, and taking
-   * it the moment the page opens would store a dead credential without the
-   * user ever seeing a login page. An established session redirects away from
-   * the login page; a stale one stays there, the user signs in, and the fresh
-   * cookie arrives through `Set-Cookie` as usual. Off the service altogether
-   * the browser is commonly on an identity provider, mid-login.
-   *
-   * The service is the origin of the login page, under any of its addresses,
-   * or of the cookie URL.
-   */
-  private hasLeftLoginPageForService(page: Page): boolean {
-    let pageUrl: URL;
-    try {
-      pageUrl = new URL(page.url());
-    } catch {
-      return false;
-    }
-    const serviceOrigins = [
-      ...this.loginPageUrls.map((loginPageUrl) => loginPageUrl.origin),
-      this.cookieUrl.origin,
-    ];
-    return serviceOrigins.includes(pageUrl.origin) && !this.isLoginPage(pageUrl);
-  }
-
-  /**
    * Take the cookies the browser already holds, for a session that was signed
    * in before the login started and so never has them set again.
+   *
+   * Only once the page has left the login page for the service: a cookie the
+   * browser started out with can be stale server-side, and taking it the
+   * moment the page opens would store a dead credential without the user ever
+   * seeing a login page.
    *
    * The browser's cookie store is read rather than `document.cookie`, because
    * session cookies are commonly HttpOnly. It already reflects every
