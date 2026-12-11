@@ -25,12 +25,14 @@ import { Config } from '../src/config.js';
 import {
   servicesList,
   servicesInfo,
+  servicesPermissionSchemas,
   authList,
   authBrowser,
   authBrowserPrepare,
   prepareService,
   UnknownServiceError,
   AccountNotFoundError,
+  NotAnMcpServiceError,
   PreparationRequiredError,
   SystemBrowserLoginNotSupportedError,
   LoginScopesNotSupportedError,
@@ -43,6 +45,8 @@ import {
 } from '../src/playwrightUtils.js';
 import { CodedError, ErrorCodes } from '../src/errorMessages.js';
 import { McpLoginFlow } from '../src/services/core/loginFlows/mcp.js';
+import { resetAsyncSubprocessRunner, setAsyncSubprocessRunner } from '../src/curl.js';
+import { CredentialsExpiredError, NoCredentialsForServiceError } from '../src/curlInjection.js';
 
 const TEST_ENCRYPTION_KEY = 'dGVzdGtleXRlc3RrZXl0ZXN0a2V5dGVzdGtleXRlc3Q=';
 
@@ -381,6 +385,157 @@ describe('operations', () => {
         '': { credentialType: 'oauth', credentialStatus: 'valid' },
       });
       expect(info.credentials['']).not.toHaveProperty('validUntil');
+    });
+  });
+
+  describe('servicesPermissionSchemas', () => {
+    afterEach(() => {
+      resetAsyncSubprocessRunner();
+    });
+
+    function createRegistryWithMcpService(): ServiceRegistry {
+      const flow = new McpLoginFlow({
+        mcpEndpoint: 'https://mcp.example.com/mcp',
+        tokenEndpoint: 'https://auth.example.com/token',
+        registrationEndpoint: 'https://auth.example.com/register',
+      });
+      const registry = new ServiceRegistry([]);
+      registry.addService(
+        new RegisteredService('my-mcp', flow.baseApiUrl, {
+          loginFlow: flow,
+          loginUrl: 'https://auth.example.com/authorize',
+        })
+      );
+      return registry;
+    }
+
+    /** Returns the curl arguments of each request made. */
+    function answerToolsListWith(tools: readonly unknown[]): readonly (readonly string[])[] {
+      const observedArguments: (readonly string[])[] = [];
+      setAsyncSubprocessRunner((args) => {
+        observedArguments.push(args);
+        return Promise.resolve({
+          returncode: 0,
+          stdout: Buffer.from(
+            `${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools } })}\n200`
+          ),
+          stderr: '',
+        });
+      });
+      return observedArguments;
+    }
+
+    const storedCredentials = { 'my-mcp': { objectType: 'authorizationBearer', token: 'token-1' } };
+
+    it('generates the schemas of a service registered with the mcp login flow', async () => {
+      const observedArguments = answerToolsListWith([
+        { name: 'list_items', annotations: { readOnlyHint: true } },
+        { name: 'delete_item', annotations: { readOnlyHint: false } },
+      ]);
+
+      const result = await servicesPermissionSchemas(
+        createRegistryWithMcpService(),
+        createApiCredentialStore(storedCredentials),
+        createMockConfig(),
+        'my-mcp'
+      );
+
+      expect(Object.keys(result.schemas)).toEqual([
+        'my-mcp-api',
+        'my-mcp-session',
+        'my-mcp-read-all',
+        'my-mcp-write-all',
+      ]);
+      for (const curlArguments of observedArguments) {
+        expect(curlArguments[curlArguments.length - 1]).toBe('https://mcp.example.com/mcp');
+        expect(curlArguments).toContain('Authorization: Bearer token-1');
+      }
+    });
+
+    it('uses the credentials of the given account', async () => {
+      const observedArguments = answerToolsListWith([
+        { name: 'list_items', annotations: { readOnlyHint: true } },
+      ]);
+      const store = createApiCredentialStore(storedCredentials);
+      store.save('my-mcp', new AuthorizationBearer('token-work'), 'work');
+
+      await servicesPermissionSchemas(
+        createRegistryWithMcpService(),
+        store,
+        createMockConfig(),
+        'my-mcp',
+        'work'
+      );
+
+      for (const curlArguments of observedArguments) {
+        expect(curlArguments).toContain('Authorization: Bearer token-work');
+      }
+    });
+
+    it('rejects expired credentials that cannot be refreshed', async () => {
+      const store = createApiCredentialStore();
+      const expiredAt = new Date(Date.now() - 3_600_000).toISOString();
+      store.save(
+        'my-mcp',
+        new OAuthCredentials('client-id', 'client-secret', 'access', undefined, expiredAt)
+      );
+
+      await expect(
+        servicesPermissionSchemas(
+          createRegistryWithMcpService(),
+          store,
+          createMockConfig({ credentialsRefreshDisabled: true }),
+          'my-mcp'
+        )
+      ).rejects.toThrow(CredentialsExpiredError);
+    });
+
+    it('generates the schemas of a built-in MCP service', async () => {
+      answerToolsListWith([{ name: 'search', annotations: { readOnlyHint: true } }]);
+
+      const result = await servicesPermissionSchemas(
+        new ServiceRegistry([NOTION_MCP]),
+        createApiCredentialStore({
+          'notion-mcp': { objectType: 'authorizationBearer', token: 'token-1' },
+        }),
+        createMockConfig(),
+        'notion-mcp'
+      );
+
+      expect(Object.keys(result.schemas)).toContain('notion-mcp-read-all');
+    });
+
+    it('rejects a service that is not an MCP server', async () => {
+      await expect(
+        servicesPermissionSchemas(
+          new ServiceRegistry([createMockService()]),
+          createApiCredentialStore(),
+          createMockConfig(),
+          'slack'
+        )
+      ).rejects.toThrow(NotAnMcpServiceError);
+    });
+
+    it('rejects a service without stored credentials', async () => {
+      await expect(
+        servicesPermissionSchemas(
+          createRegistryWithMcpService(),
+          createApiCredentialStore(),
+          createMockConfig(),
+          'my-mcp'
+        )
+      ).rejects.toThrow(NoCredentialsForServiceError);
+    });
+
+    it('rejects an unknown service', async () => {
+      await expect(
+        servicesPermissionSchemas(
+          new ServiceRegistry([]),
+          createApiCredentialStore(),
+          createMockConfig(),
+          'nope'
+        )
+      ).rejects.toThrow(UnknownServiceError);
     });
   });
 

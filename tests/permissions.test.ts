@@ -4,10 +4,13 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parseCurlArgs } from '@imbue-ai/detent';
 import {
+  buildMcpPermissionSchemas,
   checkPermission,
+  McpPermissionSchemasError,
   PermissionCheckError,
   withCustomPermissionCheck,
 } from '../src/permissions.js';
+import type { McpTool } from '../src/services/core/mcpTools.js';
 
 function requestFromCurl(args: readonly string[]): Request {
   return parseCurlArgs(args);
@@ -306,5 +309,77 @@ describe('withCustomPermissionCheck', () => {
     );
 
     expect(await check(postRequest(), 'unused', false)).toBe(true);
+  });
+});
+
+describe('buildMcpPermissionSchemas', () => {
+  const MCP_ENDPOINT = 'https://mcp.example.com/mcp';
+  const TOOLS: readonly McpTool[] = [
+    { name: 'list_items', isReadOnly: true },
+    { name: 'get_item', isReadOnly: true },
+    { name: 'delete_item', isReadOnly: false },
+  ];
+  let tempDir: string;
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'latchkey-mcp-schemas-test-'));
+  });
+
+  afterEach(() => {
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['no tools', []],
+    ['a tool without the mark', [...TOOLS, { name: 'unmarked', isReadOnly: undefined }]],
+    ['a tool listed twice', [...TOOLS, { name: 'get_item', isReadOnly: false }]],
+  ])('generates nothing for %s', (_label, tools) => {
+    expect(() => buildMcpPermissionSchemas('my-mcp', MCP_ENDPOINT, tools)).toThrow(
+      McpPermissionSchemasError
+    );
+  });
+
+  it('names the tools that carry no mark', () => {
+    const tools = [...TOOLS, { name: 'unmarked', isReadOnly: undefined }];
+
+    expect(() => buildMcpPermissionSchemas('my-mcp', MCP_ENDPOINT, tools)).toThrow(
+      '1 of its 4 tools carry no `readOnlyHint` (unmarked).'
+    );
+  });
+
+  it('generates nothing for an endpoint that Detent builds no schemas for', () => {
+    expect(() =>
+      buildMcpPermissionSchemas('my-mcp', `${MCP_ENDPOINT}?read_only=true`, TOOLS)
+    ).toThrow(McpPermissionSchemasError);
+  });
+
+  /** Whether a rule that grants only the given schema permits a call of the tool. */
+  function isToolPermitted(schemaName: string, toolName: string): Promise<boolean> {
+    const configPath = join(tempDir, 'permissions.json');
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        schemas: buildMcpPermissionSchemas('my-mcp', MCP_ENDPOINT, TOOLS),
+        rules: [{ 'my-mcp-api': [schemaName] }],
+      })
+    );
+    const message = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: toolName } };
+    const request = parseCurlArgs([
+      '-X',
+      'POST',
+      '-H',
+      'Content-Type: application/json',
+      '-d',
+      JSON.stringify(message),
+      MCP_ENDPOINT,
+    ]);
+    return checkPermission(request, configPath);
+  }
+
+  it('puts the tools marked as read-only under read-all and the others under write-all', async () => {
+    expect(await isToolPermitted('my-mcp-read-all', 'list_items')).toBe(true);
+    expect(await isToolPermitted('my-mcp-read-all', 'delete_item')).toBe(false);
+    expect(await isToolPermitted('my-mcp-write-all', 'delete_item')).toBe(true);
+    expect(await isToolPermitted('my-mcp-write-all', 'list_items')).toBe(false);
   });
 });

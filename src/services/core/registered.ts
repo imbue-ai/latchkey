@@ -68,6 +68,7 @@ export class RegisteredService extends Service {
   readonly loginUrl: string;
   readonly info: string;
   readonly credentialCheckCurlArguments: readonly string[];
+  override readonly mcpEndpoint: string | undefined;
 
   private readonly familyService: Service | undefined;
 
@@ -88,6 +89,7 @@ export class RegisteredService extends Service {
     this.baseApiUrls = [baseApiUrl];
     this.loginUrl = loginUrl ?? '';
     this.credentialCheckCurlArguments = usableLoginFlow?.flow.credentialCheckCurlArguments ?? [];
+    this.mcpEndpoint = usableLoginFlow?.flow.mcpEndpoint;
     this.familyService = familyService;
 
     if (familyService !== undefined) {

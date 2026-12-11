@@ -43,7 +43,12 @@ import {
   saveBrowserConfig,
 } from '../src/configDataStore.js';
 import { loadRegisteredServicesIntoServiceRegistry } from '../src/serviceRegistry.js';
-import type { CurlResult } from '../src/curl.js';
+import {
+  resetAsyncSubprocessRunner,
+  setAsyncSubprocessRunner,
+  type CurlResult,
+} from '../src/curl.js';
+import { McpLoginFlow } from '../src/services/core/loginFlows/mcp.js';
 import type { PermissionCheckMetadata } from '../src/permissions.js';
 import {
   ChromeProfileNotReadableError,
@@ -797,6 +802,115 @@ describe('CLI commands with dependency injection', () => {
           delete process.env.DISPLAY;
         }
       }
+    });
+  });
+
+  describe('services permission-schemas command', () => {
+    afterEach(() => {
+      resetAsyncSubprocessRunner();
+    });
+
+    function createDependenciesWithMcpService(
+      storedCredentials: object,
+      mcpEndpoint = 'https://mcp.example.com/mcp'
+    ): CliDependencies {
+      writeSecureFile(
+        join(tempDir, 'credentials.json'),
+        JSON.stringify(nestAccounts({ 'my-mcp': storedCredentials }))
+      );
+      const flow = new McpLoginFlow({
+        mcpEndpoint,
+        tokenEndpoint: 'https://auth.example.com/token',
+        registrationEndpoint: 'https://auth.example.com/register',
+      });
+      const service = new RegisteredService('my-mcp', flow.baseApiUrl, {
+        loginFlow: flow,
+        loginUrl: 'https://auth.example.com/authorize',
+      });
+      return createMockDependencies({ registry: new ServiceRegistry([service]) });
+    }
+
+    function answerToolsListWith(tools: readonly unknown[]): void {
+      setAsyncSubprocessRunner(() =>
+        Promise.resolve({
+          returncode: 0,
+          stdout: Buffer.from(
+            `${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools } })}\n200`
+          ),
+          stderr: '',
+        })
+      );
+    }
+
+    const bearerToken = { objectType: 'authorizationBearer', token: 'token-1' };
+
+    it('prints a permissions config that holds the schemas', async () => {
+      answerToolsListWith([{ name: 'list_items', annotations: { readOnlyHint: true } }]);
+
+      await runCommand(
+        ['services', 'permission-schemas', 'my-mcp'],
+        createDependenciesWithMcpService(bearerToken)
+      );
+
+      expect(logs).toHaveLength(1);
+      const config = JSON.parse(logs[0] ?? '') as { schemas: Record<string, unknown> };
+      expect(Object.keys(config)).toEqual(['schemas']);
+      expect(Object.keys(config.schemas)).toContain('my-mcp-read-all');
+      expect(exitCode).toBeNull();
+    });
+
+    it('prints no config when the server does not mark every tool', async () => {
+      answerToolsListWith([{ name: 'list_items' }]);
+
+      await runCommand(
+        ['services', 'permission-schemas', 'my-mcp'],
+        createDependenciesWithMcpService(bearerToken)
+      );
+
+      expect(logs).toEqual([]);
+      expect(errorLogs).toEqual([
+        'Error: Cannot tell which tools of the MCP server only read: 1 of its 1 tools carry no ' +
+          '`readOnlyHint` (list_items).',
+      ]);
+      expect(exitCode).toBe(1);
+    });
+
+    it('prints no config for an endpoint that Detent builds no schemas for', async () => {
+      answerToolsListWith([{ name: 'list_items', annotations: { readOnlyHint: true } }]);
+
+      await runCommand(
+        ['services', 'permission-schemas', 'my-mcp'],
+        createDependenciesWithMcpService(bearerToken, 'https://mcp.example.com/mcp?read_only=true')
+      );
+
+      expect(logs).toEqual([]);
+      expect(errorLogs[0]).toContain('query parameters');
+      expect(exitCode).toBe(1);
+    });
+
+    it('reports credentials that hold no access token', async () => {
+      await runCommand(
+        ['services', 'permission-schemas', 'my-mcp'],
+        createDependenciesWithMcpService({ objectType: 'oauth', clientId: 'id', clientSecret: '' })
+      );
+
+      expect(logs).toEqual([]);
+      expect(errorLogs).toHaveLength(1);
+      expect(errorLogs[0]).toContain('missing access token');
+      expect(exitCode).toBe(1);
+    });
+
+    it('is refused in gateway mode', async () => {
+      const deps = createDependenciesWithMcpService(bearerToken);
+
+      await runCommand(['services', 'permission-schemas', 'my-mcp'], {
+        ...deps,
+        config: createMockConfig({ gatewayUrl: 'http://localhost:1989' }),
+      });
+
+      expect(logs).toEqual([]);
+      expect(errorLogs[0]).toContain('LATCHKEY_GATEWAY');
+      expect(exitCode).toBe(1);
     });
   });
 

@@ -381,6 +381,11 @@ This would mean that:
 Rules can also depend on the used account which Latchkey injects as the
 `account` custom metadata key. See [the underlying library's docs](https://github.com/imbue-ai/detent#custom-metadata) for more details.
 
+For an MCP service without built-in permission schemas (e.g. one
+you registered yourself), `latchkey services permission-schemas
+<service_name>` can generate a read-only and a write schema from
+the marks its server puts on its tools. See its `--help`.
+
 Ideally make the file read-only: `chmod -w ~/.latchkey/permissions.json`.
 In the gateway mode, you can use [permission overrides](#permission-overrides) to let
 different callers claim different permission policies.
