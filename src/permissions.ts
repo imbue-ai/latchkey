@@ -1,10 +1,17 @@
 /**
- * Permission checking for outgoing HTTP requests based on the
- * Detent library.
+ * Permission checking for outgoing HTTP requests, and permission schemas for
+ * MCP services, based on the Detent library.
  */
 
 import { existsSync } from 'node:fs';
-import { check, ConfigError, RequestSchemaError } from '@imbue-ai/detent';
+import {
+  buildMcpSchemas,
+  check,
+  ConfigError,
+  McpEndpointError,
+  RequestSchemaError,
+} from '@imbue-ai/detent';
+import type { McpTool } from './services/core/mcpTools.js';
 
 export class PermissionCheckError extends Error {
   constructor(message: string) {
@@ -104,4 +111,65 @@ export function withCustomPermissionCheck(
     customCheck(request.clone(), metadata ?? {}, () =>
       defaultCheck(request.clone(), configPath, doNotUseBuiltinSchemas, metadata)
     );
+}
+
+/** No permission schemas can be built for an MCP server from what it reports. */
+export class McpPermissionSchemasError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'McpPermissionSchemasError';
+  }
+}
+
+function toolMarksInsufficient(detail: string): McpPermissionSchemasError {
+  return new McpPermissionSchemasError(
+    `Cannot tell which tools of the MCP server only read: ${detail}`
+  );
+}
+
+// A wrong split into reads and writes is worse than none, so every tool has
+// to carry a mark.
+function ensureToolMarksAreSufficient(tools: readonly McpTool[]): void {
+  if (tools.length === 0) {
+    throw toolMarksInsufficient('it lists no tools.');
+  }
+  if (new Set(tools.map(({ name }) => name)).size !== tools.length) {
+    throw toolMarksInsufficient('it lists a tool more than once.');
+  }
+  const unmarkedNames = tools
+    .filter((tool) => tool.isReadOnly === undefined)
+    .map(({ name }) => name);
+  if (unmarkedNames.length > 0) {
+    throw toolMarksInsufficient(
+      `${String(unmarkedNames.length)} of its ${String(tools.length)} tools carry no \`readOnlyHint\` ` +
+        `(${unmarkedNames.join(', ')}).`
+    );
+  }
+}
+
+/**
+ * The schemas Detent builds for an MCP server: `-api`, `-session`, `-read-all`
+ * (the tools marked as read-only) and `-write-all` (the other tools). Throws
+ * `McpPermissionSchemasError` unless every tool is marked, and for an
+ * endpoint Detent builds no schemas for.
+ */
+export function buildMcpPermissionSchemas(
+  serviceName: string,
+  mcpEndpoint: string,
+  tools: readonly McpTool[]
+): Record<string, object> {
+  ensureToolMarksAreSufficient(tools);
+  try {
+    return buildMcpSchemas({
+      serviceName,
+      endpoint: mcpEndpoint,
+      readOnlyTools: tools.filter((tool) => tool.isReadOnly === true).map(({ name }) => name),
+      otherTools: tools.filter((tool) => tool.isReadOnly === false).map(({ name }) => name),
+    });
+  } catch (error) {
+    if (error instanceof McpEndpointError) {
+      throw new McpPermissionSchemasError(error.message);
+    }
+    throw error;
+  }
 }

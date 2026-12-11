@@ -15,6 +15,7 @@ import { CredentialsExpiredError, NoCredentialsForServiceError } from './curlInj
 import { loadBrowserConfig } from './configDataStore.js';
 import type { EncryptedStorage } from './encryptedStorage.js';
 import { CodedError, ErrorCodes } from './errorMessages.js';
+import { buildMcpPermissionSchemas } from './permissions.js';
 import {
   BrowserDisabledError,
   BrowserFlowsNotSupportedError,
@@ -33,7 +34,7 @@ import {
   type ServiceSession,
   SystemBrowserLoginNotSupportedError,
 } from './services/core/base.js';
-import { buildMcpPermissionSchemas, fetchMcpTools } from './services/core/mcpPermissionSchemas.js';
+import { fetchMcpTools } from './services/core/mcpTools.js';
 import { RegisteredService } from './services/core/registered.js';
 import type { Service } from './services/index.js';
 

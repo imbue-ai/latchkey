@@ -2,7 +2,6 @@
  * CLI command implementations with dependency injection for testability.
  */
 
-import { McpEndpointError } from '@imbue-ai/detent';
 import { Command } from 'commander';
 import { existsSync, statSync, unlinkSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -92,6 +91,7 @@ import {
 } from './curl.js';
 import {
   checkPermission,
+  McpPermissionSchemasError,
   PermissionCheckError,
   type PermissionCheckMetadata,
 } from './permissions.js';
@@ -134,10 +134,7 @@ import {
   NotAnMcpServiceError,
   PreparationRequiredError,
 } from './sharedOperations.js';
-import {
-  McpToolListError,
-  McpToolMarksInsufficientError,
-} from './services/core/mcpPermissionSchemas.js';
+import { McpToolListError } from './services/core/mcpTools.js';
 import { VERSION } from './version.js';
 
 /**
@@ -841,9 +838,8 @@ export function registerCommands(program: Command, deps: CliDependencies): void 
           error instanceof NotAnMcpServiceError ||
           error instanceof AmbiguousAccountError ||
           error instanceof ApiCredentialsUsageError ||
-          error instanceof McpEndpointError ||
           error instanceof McpToolListError ||
-          error instanceof McpToolMarksInsufficientError
+          error instanceof McpPermissionSchemasError
         ) {
           deps.errorLog(`Error: ${error.message}`);
           deps.exit(1);

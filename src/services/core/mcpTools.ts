@@ -1,13 +1,10 @@
 /**
- * Generates permission schemas for an MCP server from its tool list.
+ * Reads the tool list of an MCP server.
  *
  * MCP lets a server mark each tool with `readOnlyHint`: true means the tool
- * changes nothing. Tools marked read-only go under `-read-all` and the rest
- * under `-write-all`. If any tool has no mark, nothing is generated, because
- * a wrong split is worse than none.
+ * changes nothing. The marks are read along with the names.
  */
 
-import { buildMcpSchemas } from '@imbue-ai/detent';
 import { z } from 'zod';
 import type { ApiCredentials } from '../../apiCredentials/base.js';
 import { runCapturedAsync, type CurlResult } from '../../curl.js';
@@ -21,14 +18,6 @@ export class McpToolListError extends Error {
   constructor(detail: string) {
     super(`Could not read the tool list of the MCP server: ${detail}`);
     this.name = 'McpToolListError';
-  }
-}
-
-/** The tool list cannot be split into reads and writes, e.g. a tool has no `readOnlyHint`. */
-export class McpToolMarksInsufficientError extends Error {
-  constructor(detail: string) {
-    super(`Cannot tell which tools of the MCP server only read: ${detail}`);
-    this.name = 'McpToolMarksInsufficientError';
   }
 }
 
@@ -140,41 +129,4 @@ export async function fetchMcpTools(
     throw new McpToolListError('it rejected the stored credentials (HTTP 401).');
   }
   return parseMcpTools(stdout.slice(0, separatorIndex));
-}
-
-function ensureToolMarksAreSufficient(tools: readonly McpTool[]): void {
-  if (tools.length === 0) {
-    throw new McpToolMarksInsufficientError('it lists no tools.');
-  }
-  if (new Set(tools.map(({ name }) => name)).size !== tools.length) {
-    throw new McpToolMarksInsufficientError('it lists a tool more than once.');
-  }
-  const unmarkedNames = tools
-    .filter((tool) => tool.isReadOnly === undefined)
-    .map(({ name }) => name);
-  if (unmarkedNames.length > 0) {
-    throw new McpToolMarksInsufficientError(
-      `${String(unmarkedNames.length)} of its ${String(tools.length)} tools carry no \`readOnlyHint\` ` +
-        `(${unmarkedNames.join(', ')}).`
-    );
-  }
-}
-
-/**
- * The schemas Detent builds for an MCP server: `-api`, `-session`, `-read-all`
- * (the tools marked as read-only) and `-write-all` (the other tools). Throws
- * `McpToolMarksInsufficientError` unless every tool is marked.
- */
-export function buildMcpPermissionSchemas(
-  serviceName: string,
-  mcpEndpoint: string,
-  tools: readonly McpTool[]
-): Record<string, object> {
-  ensureToolMarksAreSufficient(tools);
-  return buildMcpSchemas({
-    serviceName,
-    endpoint: mcpEndpoint,
-    readOnlyTools: tools.filter((tool) => tool.isReadOnly === true).map(({ name }) => name),
-    otherTools: tools.filter((tool) => tool.isReadOnly === false).map(({ name }) => name),
-  });
 }
