@@ -26,8 +26,9 @@ export class CloudflareMcp extends RemoteMcpService {
         tokenEndpoint: 'https://mcp.cloudflare.com/token',
         registrationEndpoint: 'https://mcp.cloudflare.com/register',
       },
-      // The scopes the server's 401 challenge names, plus `offline_access` for a
-      // refresh token. The user widens them on Cloudflare's approval page.
+      // The scopes the server asks for when a request has no token, plus
+      // `offline_access` to get a refresh token. The user picks wider access
+      // on Cloudflare's approval page.
       scopes: ['offline_access', 'user:read', 'account:read'],
       info:
         'https://github.com/cloudflare/mcp (README lists the tools). ' +

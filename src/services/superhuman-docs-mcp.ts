@@ -16,8 +16,9 @@ interface WhoamiUser {
   name?: string;
 }
 
-// The server wraps the user as `{ toolName, result: { userId, name, email, workspaces[] } }`,
-// while the tool catalog documents the user object unwrapped.
+// The server answers `{ toolName, result: { userId, name, email, ... } }`, but
+// its tool catalog documents the user object without that wrapper, so both
+// are read.
 function parseAccountFromWhoamiResult(toolResultText: string): string | null {
   const whoami = tryParseJson(toolResultText) as (WhoamiUser & { result?: WhoamiUser }) | null;
   const user = whoami?.result ?? whoami;
