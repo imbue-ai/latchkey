@@ -357,6 +357,14 @@ export function isTimeoutError(error: Error): boolean {
   return error.name === 'TimeoutError';
 }
 
+/** No HTTP response, a rate limit (429) or a server error (5xx): no verdict on the credentials. */
+export function isCredentialCheckInconclusive(httpStatusCode: string): boolean {
+  const statusCode = Number(httpStatusCode);
+  return (
+    !Number.isInteger(statusCode) || statusCode < 100 || statusCode === 429 || statusCode >= 500
+  );
+}
+
 /**
  * Abstract base class for services that latchkey can authenticate with.
  */
@@ -391,7 +399,7 @@ export abstract class Service {
    * The check is a single request whose response decides validity via
    * {@link isCredentialCheckResponseValid}; services whose check endpoint
    * reports auth failures inside the body customize that hook rather than
-   * this method.
+   * this method. Unknown when {@link isCredentialCheckInconclusive}.
    */
   async checkApiCredentials(apiCredentials: ApiCredentials): Promise<ApiCredentialStatus> {
     let allCurlArgs: readonly string[];
@@ -417,6 +425,9 @@ export abstract class Service {
     const httpStatusCode = result.stdout.slice(separatorIndex + 1).trim();
     const responseBody = separatorIndex === -1 ? '' : result.stdout.slice(0, separatorIndex);
 
+    if (isCredentialCheckInconclusive(httpStatusCode)) {
+      return ApiCredentialStatus.Unknown;
+    }
     if (!this.isCredentialCheckResponseValid(httpStatusCode, responseBody)) {
       return ApiCredentialStatus.Invalid;
     }
@@ -950,6 +961,13 @@ export abstract class BrowserFollowupServiceSession extends ServiceSession {
     // These were pasted by hand, so they are checked before being taken:
     // finding out now beats storing a typo and failing on the next request.
     const status = await this.service.checkApiCredentials(credentials);
+    if (status === ApiCredentialStatus.Unknown) {
+      return {
+        problem:
+          `Latchkey could not check these credentials with ${this.service.displayName} right now. ` +
+          'Please try again in a moment.',
+      };
+    }
     if (status !== ApiCredentialStatus.Valid) {
       return {
         problem:

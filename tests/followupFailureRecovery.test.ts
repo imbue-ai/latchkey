@@ -1,7 +1,7 @@
 /**
  * Tests for what a browser followup session does once its automation fails:
  * offer the manual credential form, unless the failure is one the user could
- * not work around by hand.
+ * not work around by hand, and check what is pasted into that form.
  *
  * Browser-free: the context and page are stand-ins exposing only what the
  * failure handling touches, and the spinner is disabled so the only page ever
@@ -11,6 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Browser, BrowserContext, Page, Response } from 'playwright';
 import { AuthorizationBearer, type ApiCredentials } from '../src/apiCredentials/base.js';
+import { resetAsyncSubprocessRunner, setAsyncSubprocessRunner } from '../src/curl.js';
 import {
   BrowserFollowupServiceSession,
   FollowupWork,
@@ -59,18 +60,28 @@ interface FakeBrowser {
   readonly context: BrowserContext;
   /** How many pages were opened, i.e. whether the form was shown. */
   readonly getOpenedPageCount: () => number;
+  readonly isFormReady: () => boolean;
+  readonly submitForm: (values: Record<string, string>) => Promise<unknown>;
   readonly closeBrowser: () => void;
 }
 
 function createFakeBrowser(): FakeBrowser {
   let openedPageCount = 0;
+  let isFormRendered = false;
+  let submitCredentials: ((submitted: unknown) => Promise<unknown>) | undefined;
   const closeListeners: (() => void)[] = [];
 
   const page = {
     isClosed: () => false,
     bringToFront: () => Promise.resolve(),
-    exposeFunction: () => Promise.resolve(),
-    evaluate: () => Promise.resolve(undefined),
+    exposeFunction: (_name: string, binding: (submitted: unknown) => Promise<unknown>) => {
+      submitCredentials = binding;
+      return Promise.resolve();
+    },
+    evaluate: () => {
+      isFormRendered = true;
+      return Promise.resolve(undefined);
+    },
     on: (event: string, listener: () => void) => {
       if (event === 'close') {
         closeListeners.push(listener);
@@ -90,6 +101,8 @@ function createFakeBrowser(): FakeBrowser {
   return {
     context,
     getOpenedPageCount: () => openedPageCount,
+    isFormReady: () => isFormRendered && submitCredentials !== undefined,
+    submitForm: (values) => Promise.resolve(submitCredentials?.(values)),
     closeBrowser: () => {
       for (const listener of closeListeners) {
         listener();
@@ -105,6 +118,7 @@ describe('browser followup failure recovery', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    resetAsyncSubprocessRunner();
   });
 
   it('offers the manual credential form after an ordinary failure', async () => {
@@ -130,5 +144,38 @@ describe('browser followup failure recovery', () => {
     await expect(session.finalize(browser.context)).rejects.toBe(failure);
     expect(browser.getOpenedPageCount()).toBe(0);
     expect(console.error).not.toHaveBeenCalled();
+  });
+
+  // Curl output of the credential check: the body, then the HTTP status code.
+  it.each([
+    [
+      'the service could not be asked about them',
+      '\n000',
+      'Latchkey could not check these credentials with Hugging Face right now. ' +
+        'Please try again in a moment.',
+    ],
+    [
+      'the service turns them down',
+      '{"error":"Invalid username or password."}\n401',
+      'Hugging Face did not accept these credentials (invalid). Please check them and try again.',
+    ],
+  ])('refuses pasted credentials when %s', async (_situation, checkOutput, problem) => {
+    setAsyncSubprocessRunner(() =>
+      Promise.resolve({ returncode: 0, stdout: Buffer.from(checkOutput), stderr: '' })
+    );
+    const browser = createFakeBrowser();
+    const failure = new LoginFailedError('The token page changed.');
+    const session = new FailingFollowupSession(failure);
+
+    const finalization = session.finalize(browser.context);
+    await vi.waitFor(() => {
+      expect(browser.isFormReady()).toBe(true);
+    });
+
+    expect(await browser.submitForm({ token: 'hf_pasted_by_hand' })).toEqual({ problem });
+
+    // A refusal leaves the form up, so the session only ends once the browser goes.
+    browser.closeBrowser();
+    await expect(finalization).rejects.toBe(failure);
   });
 });

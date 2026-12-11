@@ -88,6 +88,15 @@ describe('Tailscale credential check', () => {
     expect(await TAILSCALE.checkApiCredentials(credentials)).toBe(ApiCredentialStatus.Invalid);
   });
 
+  it.each([
+    ['curl could not connect', '\n000'],
+    ['Tailscale failed on its side', '\n503'],
+  ])('reports unknown when %s', async (_situation, stdout) => {
+    mockCurlStdout(stdout);
+    const credentials = new TailscaleCredentials('tskey-api-kTest11CNTRL-secret', 'example.com');
+    expect(await TAILSCALE.checkApiCredentials(credentials)).toBe(ApiCredentialStatus.Unknown);
+  });
+
   it('reports unknown for a non-Tailscale credential (manual auth set)', async () => {
     const raw = {
       injectIntoCurlCall: () => Promise.resolve([] as readonly string[]),

@@ -27,6 +27,7 @@ import {
   FollowupWork,
   LoginFailedError,
   isBrowserClosedError,
+  isCredentialCheckInconclusive,
   LoginCancelledError,
   type ManualCredentialForm,
 } from './core/base.js';
@@ -269,6 +270,9 @@ export class Tailscale extends Service {
 
     // The `-w '\n%{http_code}'` above appends the status code as the final line.
     const statusCode = result.stdout.slice(result.stdout.lastIndexOf('\n') + 1).trim();
+    if (isCredentialCheckInconclusive(statusCode)) {
+      return ApiCredentialStatus.Unknown;
+    }
     return statusCode === '200' ? ApiCredentialStatus.Valid : ApiCredentialStatus.Invalid;
   }
 

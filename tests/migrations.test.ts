@@ -604,6 +604,41 @@ describe('migrations', () => {
 
       expect(store.credentials.slack).toEqual({ '': slackCredentials });
     });
+
+    it('should keep credentials when the services cannot be reached', async () => {
+      // The real registry resolver, with curl failing as it does without a network.
+      setAsyncSubprocessRunner((args: readonly string[]) => {
+        const isCredentialCheck = args.includes('-w');
+        return Promise.resolve({
+          returncode: 7,
+          stdout: Buffer.from(isCredentialCheck ? '\n000' : ''),
+          stderr: '',
+        });
+      });
+
+      const githubCredentials = {
+        objectType: 'rawCurl',
+        curlArguments: ['-H', 'Authorization: Bearer github-token'],
+      };
+      const stripeCredentials = {
+        objectType: 'rawCurl',
+        curlArguments: ['-H', 'Authorization: Bearer stripe-token'],
+      };
+
+      encryptedStorage.writeFile(
+        config.credentialStorePath,
+        JSON.stringify({ github: githubCredentials, stripe: stripeCredentials })
+      );
+
+      await runMigrations(config, encryptedStorage);
+
+      const store = JSON.parse(encryptedStorage.readFile(config.credentialStorePath)!) as {
+        credentials: Record<string, unknown>;
+      };
+
+      expect(store.credentials.github).toEqual({ '': githubCredentials });
+      expect(store.credentials.stripe).toEqual({ '': stripeCredentials });
+    });
   });
 
   describe('migration 2: preparations', () => {
