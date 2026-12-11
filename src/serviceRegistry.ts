@@ -6,6 +6,7 @@ import { loadRegisteredServices, type RegisteredServiceEntry } from './configDat
 import { buildRegisteredServiceOptions, RegisteredService } from './services/core/registered.js';
 import { resolveLoginFlow, UnknownLoginFlowError } from './services/core/loginFlows/registry.js';
 import { LoginFlowParamsInvalidError, type LoginFlow } from './services/core/loginFlows/base.js';
+import { doesServiceMatchUrl } from './services/core/base.js';
 import {
   Service,
   SLACK,
@@ -101,23 +102,6 @@ export function canonicalizeServiceName(name: string): string {
   return canonicalized;
 }
 
-const URL_PREFIX_WITHOUT_PATH_PATTERN = /^[a-z][a-z0-9+.-]*:\/\/[^/]*$/i;
-
-/**
- * Prefix-match a URL against a base API URL without letting the match end in
- * the middle of a host: `https://example.com` must not match
- * `https://example.com.evil.example/` or `https://example.com@evil.example/`.
- */
-function matchesUrlPrefix(url: string, baseApiUrl: string): boolean {
-  if (!url.startsWith(baseApiUrl)) {
-    return false;
-  }
-  if (!URL_PREFIX_WITHOUT_PATH_PATTERN.test(baseApiUrl)) {
-    return true;
-  }
-  return url.length === baseApiUrl.length || url[baseApiUrl.length] === '/';
-}
-
 export class ServiceRegistry {
   private readonly _services: Service[];
 
@@ -152,21 +136,6 @@ export class ServiceRegistry {
     return null;
   }
 
-  private matchesUrl(service: Service, url: string): boolean {
-    for (const baseApiUrl of service.baseApiUrls) {
-      if (typeof baseApiUrl === 'string') {
-        if (matchesUrlPrefix(url, baseApiUrl)) {
-          return true;
-        }
-      } else {
-        if (baseApiUrl.test(url)) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
   /**
    * Return every service whose base API URLs match the given URL, in
    * registration order.
@@ -177,7 +146,7 @@ export class ServiceRegistry {
    * actually has usable credentials.
    */
   getCandidatesByUrl(url: string): readonly Service[] {
-    return this._services.filter((service) => this.matchesUrl(service, url));
+    return this._services.filter((service) => doesServiceMatchUrl(service, url));
   }
 
   /**
