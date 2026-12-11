@@ -482,15 +482,26 @@ export class RemoteMcpSession extends ServiceSession {
 
   override readonly supportsSystemBrowser = true;
 
-  /** Reuse a prepared or previously registered client; register otherwise. */
+  /**
+   * The client to log in with: a prepared one, the one an earlier login used
+   * when it still fits this login's redirect URI, or a newly registered one.
+   */
   private async resolveClient(
     oldCredentials: ApiCredentials | undefined,
     redirectUri: string
   ): Promise<ClientRegistrationResponse> {
-    if (oldCredentials instanceof OAuthCredentials && oldCredentials.clientId) {
-      return { client_id: oldCredentials.clientId, client_secret: oldCredentials.clientSecret };
-    }
     const { registrationEndpoint } = this.connection.oauth;
+    if (oldCredentials instanceof OAuthCredentials && oldCredentials.clientId) {
+      // Without a prepared redirect URI, a login listens on a local port and
+      // registers its client for that port. Each login gets a new port, and
+      // some servers (e.g. Buildkite) refuse a client on another port. So the
+      // client of an earlier login (its credentials hold a token) is replaced.
+      const isRegisteredForAnotherPort =
+        oldCredentials.accessToken !== undefined && oldCredentials.redirectUri === undefined;
+      if (!isRegisteredForAnotherPort || registrationEndpoint === undefined) {
+        return { client_id: oldCredentials.clientId, client_secret: oldCredentials.clientSecret };
+      }
+    }
     if (registrationEndpoint === undefined) {
       throw new LoginFailedError(
         `Service '${this.service.name}' has no client registration endpoint, so it needs ` +
