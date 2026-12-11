@@ -27,15 +27,25 @@ import { ServiceSession, SimpleServiceSession, TELEGRAM } from '../src/services/
 const LOGIN_URL = 'https://example.com/login';
 
 /** A response carrying nothing but the `Set-Cookie` headers under test. */
-function responseWith(setCookieHeaders: readonly string[], url: string): Response {
+function responseWith(
+  setCookieHeaders: readonly string[],
+  url: string,
+  redirect?: { readonly status: number; readonly location: string }
+): Response {
   return {
     url: () => url,
+    status: () => redirect?.status ?? 200,
     headersArray: () =>
       Promise.resolve([
         { name: 'Content-Type', value: 'text/html' },
         ...setCookieHeaders.map((value) => ({ name: 'set-cookie', value })),
+        ...(redirect === undefined ? [] : [{ name: 'Location', value: redirect.location }]),
       ]),
   } as unknown as Response;
+}
+
+function redirectResponse(url: string, status: number, location: string): Response {
+  return responseWith([], url, { status, location });
 }
 
 async function headerFrom(credentials: ApiCredentials | null): Promise<string | null> {
@@ -373,6 +383,83 @@ describe('cookie capture from a browser already signed in', () => {
     await session.onResponse(responseWith(['sessionid=from-response; Path=/'], LOGIN_URL));
     const page = browserAt('https://example.com/home', [SESSION_COOKIE]);
     expect(await headerAfterWaiting(session, page)).toBe('Cookie: sessionid=from-response');
+  });
+
+  describe('when the login URL permanently redirects to another host', () => {
+    const REDIRECTED_LOGIN_URL = 'https://www.example.com/login';
+
+    it('waits on the other host when no redirect was seen', async () => {
+      const session = registerSession(['sessionid']);
+      const page = browserAt('https://www.example.com/home', [SESSION_COOKIE]);
+      expect(await headerAfterWaiting(session, page)).toBeNull();
+    });
+
+    it.each([301, 308])('takes the cookie on the host a %i leads to', async (status) => {
+      const session = registerSession(['sessionid']);
+      await session.onResponse(redirectResponse(LOGIN_URL, status, REDIRECTED_LOGIN_URL));
+      const page = browserAt('https://www.example.com/home', [SESSION_COOKIE]);
+      expect(await headerAfterWaiting(session, page)).toBe('Cookie: sessionid=existing');
+    });
+
+    // A stale session stays on the login page, which is now the redirected one.
+    it('waits while the page is on the redirected login page', async () => {
+      const session = registerSession(['sessionid']);
+      await session.onResponse(redirectResponse(LOGIN_URL, 301, REDIRECTED_LOGIN_URL));
+      const page = browserAt(`${REDIRECTED_LOGIN_URL}?next=/home`, [SESSION_COOKIE]);
+      expect(await headerAfterWaiting(session, page)).toBeNull();
+    });
+
+    it('resolves a relative redirect against the login URL', async () => {
+      const session = registerSession(['sessionid']);
+      await session.onResponse(redirectResponse(LOGIN_URL, 301, '/accounts/login'));
+      expect(
+        await headerAfterWaiting(
+          session,
+          browserAt('https://example.com/accounts/login', [SESSION_COOKIE])
+        )
+      ).toBeNull();
+    });
+
+    it('follows a chain of permanent redirects', async () => {
+      const session = registerSession(['sessionid']);
+      await session.onResponse(redirectResponse(LOGIN_URL, 301, REDIRECTED_LOGIN_URL));
+      await session.onResponse(
+        redirectResponse(REDIRECTED_LOGIN_URL, 308, 'https://app.example.com/login')
+      );
+      expect(
+        await headerAfterWaiting(
+          session,
+          browserAt('https://app.example.com/login', [SESSION_COOKIE])
+        )
+      ).toBeNull();
+      vi.setSystemTime(START_TIME + WELL_PAST_THE_INTERVAL_MS);
+      expect(
+        await headerAfterWaiting(
+          session,
+          browserAt('https://app.example.com/home', [SESSION_COOKIE])
+        )
+      ).toBe('Cookie: sessionid=existing');
+    });
+
+    // A temporary redirect is how a signed-in user is sent on, or off to an
+    // identity provider; neither makes the target part of the service.
+    it('does not trust the host a temporary redirect leads to', async () => {
+      const session = registerSession(['sessionid']);
+      await session.onResponse(
+        redirectResponse(LOGIN_URL, 302, 'https://identity-provider.example.net/sso')
+      );
+      const page = browserAt('https://identity-provider.example.net/consent', [SESSION_COOKIE]);
+      expect(await headerAfterWaiting(session, page)).toBeNull();
+    });
+
+    it('does not trust a permanent redirect from a page other than the login page', async () => {
+      const session = registerSession(['sessionid']);
+      await session.onResponse(
+        redirectResponse('https://example.com/elsewhere', 301, 'https://other.example.net/')
+      );
+      const page = browserAt('https://other.example.net/home', [SESSION_COOKIE]);
+      expect(await headerAfterWaiting(session, page)).toBeNull();
+    });
   });
 });
 
