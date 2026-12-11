@@ -1,10 +1,10 @@
 /**
- * Permission schemas for an MCP server, generated from its tool list.
+ * Generates permission schemas for an MCP server from its tool list.
  *
- * Every tool call is a POST to one endpoint, so only the tool name in the body
- * tells what a request does. The server's `readOnlyHint` marks sort the tools
- * into a read and a write permission. A wrong split is worse than none, so
- * nothing is generated unless the server marks every tool.
+ * MCP lets a server mark each tool with `readOnlyHint`: true means the tool
+ * changes nothing. Tools marked read-only go under `-read-all` and the rest
+ * under `-write-all`. If any tool has no mark, nothing is generated, because
+ * a wrong split is worse than none.
  */
 
 import { buildMcpSchemas } from '@imbue-ai/detent';
@@ -24,7 +24,7 @@ export class McpToolListError extends Error {
   }
 }
 
-/** Thrown when the tool list does not say enough to sort the tools into reads and writes. */
+/** The tool list cannot be split into reads and writes, e.g. a tool has no `readOnlyHint`. */
 export class McpToolMarksInsufficientError extends Error {
   constructor(detail: string) {
     super(`Cannot tell which tools of the MCP server only read: ${detail}`);
@@ -34,7 +34,7 @@ export class McpToolMarksInsufficientError extends Error {
 
 export interface McpTool {
   readonly name: string;
-  /** Undefined when the server does not say. */
+  /** The tool's `readOnlyHint`. Undefined when the server sets none. */
   readonly isReadOnly: boolean | undefined;
 }
 
@@ -62,9 +62,9 @@ export function parseMcpTools(responseBody: string): readonly McpTool[] {
       error.success ? error.data.error.message : 'its answer holds no tool list.'
     );
   }
-  // A list that goes on over more pages is refused, not followed. Servers
-  // rarely page their tools (the SDKs return them all at once by default), so
-  // following pages is left out until a server needs it.
+  // `nextCursor` means more tools follow on other pages. A paged list is
+  // refused instead of fetched: servers rarely page their tools (the SDKs
+  // return them all by default), so fetching pages isn't worth the code yet.
   if (parsed.data.result.nextCursor) {
     throw new McpToolListError('it lists its tools over several pages.');
   }
@@ -82,15 +82,15 @@ async function sendMcpRequest(
 }
 
 /**
- * Open an MCP session, which some servers insist on before they list their
- * tools. Returns the curl arguments that later requests of the session carry:
- * the session id header when the server issued one, nothing otherwise.
+ * Sends `initialize`, because some servers list their tools only inside a
+ * session. If the server issues a session id, returns it as a curl header
+ * argument for the next requests. Returns no arguments if it issues none.
  */
 async function openMcpSession(
   apiCredentials: ApiCredentials,
   mcpEndpoint: string
 ): Promise<readonly string[]> {
-  // Only the response headers are of interest, hence `-D - -o /dev/null`.
+  // `-D - -o /dev/null` prints only the response headers, where the session id is.
   const { stdout: responseHeaders } = await sendMcpRequest(apiCredentials, [
     '-D',
     '-',
@@ -103,6 +103,7 @@ async function openMcpSession(
     return [];
   }
   const sessionCurlArguments = ['-H', `Mcp-Session-Id: ${sessionId}`];
+  // MCP has the client confirm the session before it sends other requests.
   await sendMcpRequest(apiCredentials, [
     ...sessionCurlArguments,
     ...buildMcpRequestCurlArguments(mcpEndpoint, {
@@ -113,7 +114,7 @@ async function openMcpSession(
   return sessionCurlArguments;
 }
 
-/** The tools the server lists. */
+/** Asks the MCP server for its tools. */
 export async function fetchMcpTools(
   apiCredentials: ApiCredentials,
   mcpEndpoint: string
