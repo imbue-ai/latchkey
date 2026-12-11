@@ -42,7 +42,7 @@ export class SuperhumanDocsMcp extends RemoteMcpService {
         'Discover the tools with a `tools/list` JSON-RPC call. ' +
         'Calls that act on one document are answered with a 307 redirect to https://docs.superhuman.com/apis/mcp/docs/<docId>: repeat the request at that URL. ' +
         'The user picks full or limited access to docs, folders and workspaces when approving the sign-in. ' +
-        'Free plans are limited to 30 requests per week.',
+        'Doc Makers on free plans and editors on any plan get 30 requests per week, up to 60 per month.',
     });
   }
 

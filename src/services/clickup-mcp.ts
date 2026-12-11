@@ -28,8 +28,8 @@ export class ClickUpMcp extends RemoteMcpService {
         registrationEndpoint: 'https://mcp.clickup.com/oauth/register',
       },
       scopes: ['read', 'write'],
-      // The authorization server only supports the authorization_code grant;
-      // the access token it issues is long-lived instead.
+      // The authorization server has no refresh_token grant; the access token
+      // it issues is long-lived instead.
       issuesRefreshTokens: false,
       info:
         'https://developer.clickup.com/docs/mcp-tools (tool catalog, no input schemas: discover them with a `tools/list` JSON-RPC call to the MCP endpoint). ' +
