@@ -60,6 +60,7 @@ import {
   GRANOLA_MCP,
   INVIDEO_MCP,
   LINKTREE_MCP,
+  MIRO_MCP,
   NEON_MCP,
   NETLIFY_MCP,
   OTTER_MCP,
@@ -73,6 +74,7 @@ import {
   VERCEL_MCP,
   WEBFLOW_MCP,
   WIX_MCP,
+  WORDPRESS_COM_MCP,
 } from './services/index.js';
 
 export class DuplicateServiceNameError extends Error {
@@ -336,6 +338,7 @@ export const BUILTIN_SERVICES: readonly Service[] = [
   GRANOLA_MCP,
   INVIDEO_MCP,
   LINKTREE_MCP,
+  MIRO_MCP,
   NEON_MCP,
   NETLIFY_MCP,
   OTTER_MCP,
@@ -349,4 +352,5 @@ export const BUILTIN_SERVICES: readonly Service[] = [
   VERCEL_MCP,
   WEBFLOW_MCP,
   WIX_MCP,
+  WORDPRESS_COM_MCP,
 ];
