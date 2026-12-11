@@ -482,15 +482,26 @@ export class RemoteMcpSession extends ServiceSession {
 
   override readonly supportsSystemBrowser = true;
 
-  /** Reuse a prepared or previously registered client; register otherwise. */
+  /**
+   * Reuse a prepared client, or the one an earlier login used when it still
+   * fits this login's redirect URI; register otherwise.
+   */
   private async resolveClient(
     oldCredentials: ApiCredentials | undefined,
-    redirectUri: string
+    redirectUri: string,
+    isRedirectUriPrepared: boolean
   ): Promise<ClientRegistrationResponse> {
-    if (oldCredentials instanceof OAuthCredentials && oldCredentials.clientId) {
-      return { client_id: oldCredentials.clientId, client_secret: oldCredentials.clientSecret };
-    }
     const { registrationEndpoint } = this.connection.oauth;
+    if (oldCredentials instanceof OAuthCredentials && oldCredentials.clientId) {
+      // An earlier login registered its client for the loopback port it had,
+      // and some servers (e.g. Buildkite) match the redirect URI exactly: on a
+      // new port, such a client is replaced rather than reused.
+      const isFromEarlierLoopbackLogin =
+        oldCredentials.accessToken !== undefined && !isRedirectUriPrepared;
+      if (!isFromEarlierLoopbackLogin || registrationEndpoint === undefined) {
+        return { client_id: oldCredentials.clientId, client_secret: oldCredentials.clientSecret };
+      }
+    }
     if (registrationEndpoint === undefined) {
       throw new LoginFailedError(
         `Service '${this.service.name}' has no client registration endpoint, so it needs ` +
@@ -529,7 +540,11 @@ export class RemoteMcpSession extends ServiceSession {
       const redirectUriOverride = readRedirectUriOverride(oldCredentials);
       const redirectUri = redirectUriOverride ?? buildLoopbackRedirectUri(port);
 
-      const client = await this.resolveClient(oldCredentials, redirectUri);
+      const client = await this.resolveClient(
+        oldCredentials,
+        redirectUri,
+        redirectUriOverride !== undefined
+      );
       const clientId = client.client_id;
 
       const codeVerifier = generateCodeVerifier();

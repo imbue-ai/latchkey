@@ -319,6 +319,96 @@ describe('McpLoginFlow', () => {
     expect(credentials.statePayload).toBe(statePayload);
   });
 
+  // Stands in for the user approving: delivers the code to the loopback
+  // callback, whose port is the last segment of the state.
+  function approveLoginInBrowser(): { authorizationUrl: () => URL | undefined } {
+    let authorizationUrl: URL | undefined;
+    vi.spyOn(systemBrowser, 'openInSystemBrowser').mockImplementation(async (url) => {
+      authorizationUrl = new URL(url);
+      const state = authorizationUrl.searchParams.get('state')!;
+      const port = state.split('.').pop()!;
+      await Promise.any(
+        ['127.0.0.1', '[::1]'].map((host) =>
+          fetch(`http://${host}:${port}/oauth2callback?code=code-1&state=${state}`)
+        )
+      );
+    });
+    return { authorizationUrl: () => authorizationUrl };
+  }
+
+  function answerRegistrationAndTokenRequests(): { requestedUrls: string[] } {
+    const requestedUrls: string[] = [];
+    setAsyncSubprocessRunner((args) => {
+      const url = args[args.length - 1]!;
+      requestedUrls.push(url);
+      const stdout =
+        url === PARAMS.registrationEndpoint
+          ? '{"client_id":"new-client"}\n201'
+          : JSON.stringify({ access_token: 'access-2', refresh_token: 'refresh-2' });
+      return Promise.resolve({ returncode: 0, stdout: Buffer.from(stdout), stderr: '' });
+    });
+    return { requestedUrls };
+  }
+
+  // The client of an earlier login was registered for that login's loopback
+  // port, which a server matching redirect URIs exactly refuses on a new one.
+  it('registers a new client when logging in again on a new loopback port', async () => {
+    const service = registerService(new McpLoginFlow(PARAMS));
+    const browser = approveLoginInBrowser();
+    const { requestedUrls } = answerRegistrationAndTokenRequests();
+
+    const result = await service.getSession!('latchkey').login(
+      new EncryptedStorage(TEST_ENCRYPTION_KEY),
+      {},
+      new OAuthCredentials('old-client', '', 'access-1', 'refresh-1'),
+      { systemBrowser: true }
+    );
+
+    expect(requestedUrls).toEqual([PARAMS.registrationEndpoint, PARAMS.tokenEndpoint]);
+    expect(browser.authorizationUrl()?.searchParams.get('client_id')).toBe('new-client');
+    expect((result.credentials as OAuthCredentials).clientId).toBe('new-client');
+  });
+
+  it.each([
+    [
+      'the redirect URI is a prepared one',
+      new McpLoginFlow(PARAMS),
+      new OAuthCredentials(
+        'old-client',
+        '',
+        'access-1',
+        'refresh-1',
+        undefined,
+        undefined,
+        'https://example.com/oauth-callback'
+      ),
+    ],
+    [
+      'the client was prepared and not yet logged in with',
+      new McpLoginFlow(PARAMS),
+      OAuthCredentials.prepared('old-client', ''),
+    ],
+    [
+      'there is no registration endpoint',
+      new McpLoginFlow(PARAMS_WITHOUT_REGISTRATION),
+      new OAuthCredentials('old-client', '', 'access-1', 'refresh-1'),
+    ],
+  ])('keeps the client when %s', async (_label, flow, oldCredentials) => {
+    const browser = approveLoginInBrowser();
+    const { requestedUrls } = answerRegistrationAndTokenRequests();
+
+    const result = await registerService(flow).getSession!('latchkey').login(
+      new EncryptedStorage(TEST_ENCRYPTION_KEY),
+      {},
+      oldCredentials,
+      { systemBrowser: true }
+    );
+
+    expect(requestedUrls).toEqual([PARAMS.tokenEndpoint]);
+    expect(browser.authorizationUrl()?.searchParams.get('client_id')).toBe('old-client');
+    expect((result.credentials as OAuthCredentials).clientId).toBe('old-client');
+  });
+
   it('leaves the capturing flows without a check, a refresh, or a preparation', () => {
     const service = new RegisteredService('my-service', 'https://app.example.com/api/', {
       loginUrl: 'https://app.example.com/login',
