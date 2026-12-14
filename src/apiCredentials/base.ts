@@ -35,10 +35,9 @@ export interface ApiCredentials {
    * Implementations may add headers, change the URL, or transform arguments in any way.
    *
    * `requestBody` carries the actual payload when the caller passes it to curl
-   * out-of-band (the gateway streams it via `--data-binary @-` on stdin, so the
-   * curl arguments only contain the `@-` placeholder). Credential types whose
-   * signature depends on the payload — AWS SigV4 — need the real bytes; all
-   * other types ignore it.
+   * out-of-band (the gateway streams it via `-T -` on stdin, so the curl
+   * arguments do not contain it). Credential types whose signature depends on
+   * the payload — AWS SigV4 — need the real bytes; all other types ignore it.
    */
   injectIntoCurlCall(
     curlArguments: readonly string[],

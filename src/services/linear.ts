@@ -65,17 +65,12 @@ function isMarketingRoot(url: string): boolean {
   return /^https:\/\/linear\.app\/?(?:[?#]|$)/.test(url);
 }
 
-function newApiKeyUrl(workspaceName: string): string {
-  return `https://linear.app/${workspaceName}/settings/account/security/api-keys/new`;
-}
-
 /**
  * After login Linear redirects to a workspace page whose path is not stable
  * over time (e.g. `/agent`, `/inbox`), so instead of assuming a landing page we
- * wait for the redirect chain to settle on any workspace URL and take the
- * workspace name from it.
+ * wait for the redirect chain to settle on any workspace URL.
  */
-async function waitForWorkspaceName(page: Page): Promise<string> {
+async function waitForWorkspacePage(page: Page): Promise<void> {
   const deadline = Date.now() + WORKSPACE_URL_TIMEOUT_MS;
   let candidateName: string | null = null;
   let candidateSince = 0;
@@ -86,7 +81,7 @@ async function waitForWorkspaceName(page: Page): Promise<string> {
       candidateName = workspaceName;
       candidateSince = Date.now();
     } else if (candidateName !== null && Date.now() - candidateSince >= WORKSPACE_URL_STABLE_MS) {
-      return candidateName;
+      return;
     }
     await page.waitForTimeout(WORKSPACE_URL_POLL_INTERVAL_MS);
   }
@@ -96,14 +91,56 @@ async function waitForWorkspaceName(page: Page): Promise<string> {
   );
 }
 
+/**
+ * The API key creation form has no usable direct URL, so it has to be reached
+ * by clicking through the workspace menu and the preferences dialog.
+ */
+async function openNewApiKeyForm(page: Page): Promise<void> {
+  // Linear sometimes covers the workspace with a modal announcement (e.g.
+  // "What's new") that blocks the clicks below. Its close button directly
+  // follows the scrollable content. The announcement can show up with a delay,
+  // so dismiss it whenever it gets in the way rather than checking just once.
+  const announcementCloseButton = page.locator(
+    '[role="dialog"][aria-modal="true"] [data-vertical-scroll-container] + button'
+  );
+  await page.addLocatorHandler(announcementCloseButton, async () => {
+    await announcementCloseButton.click();
+  });
+
+  // The workspace menu is the first menu button in the sidebar.
+  const workspaceMenuButton = page
+    .locator('[data-sidebar-surface] nav button[aria-haspopup="menu"]')
+    .first();
+  await workspaceMenuButton.waitFor({ timeout: DEFAULT_TIMEOUT_MS });
+  await workspaceMenuButton.click();
+
+  const preferencesMenuItem = page.locator('[role="option"][id="0preferences"]');
+  await preferencesMenuItem.waitFor({ timeout: DEFAULT_TIMEOUT_MS });
+  await preferencesMenuItem.click();
+  // The preferences dialog is modal too; make sure it is never taken for an announcement.
+  await page.removeLocatorHandler(announcementCloseButton);
+
+  // "Security & access" is the last entry of the last (account) section in the
+  // navigation of the preferences dialog.
+  const securityNavigationButton = page
+    .locator('[role="dialog"] section:has(> h2):last-of-type button')
+    .last();
+  await securityNavigationButton.waitFor({ timeout: DEFAULT_TIMEOUT_MS });
+  await securityNavigationButton.click();
+
+  const newApiKeyButton = page.locator('#personal-api-keys header button');
+  await newApiKeyButton.waitFor({ timeout: DEFAULT_TIMEOUT_MS });
+  await newApiKeyButton.click();
+}
+
 class LinearServiceSession extends BrowserFollowupServiceSession {
   protected readonly followupWork = FollowupWork.CreateApiToken;
   override readonly manualCredentialForm: ManualCredentialForm = {
     instructions:
-      'To finish by hand, open your Linear workspace in the other tab of this window and ' +
-      'go to Settings → Security & access → Personal API keys (or ' +
-      'https://linear.app/<your-workspace>/settings/account/security/api-keys/new), ' +
-      'name the key, and create it. The key is shown once, right after creation.',
+      'To finish by hand, open your Linear workspace in the other tab of this window, ' +
+      'open the workspace menu in the top left corner and go to Preferences → ' +
+      'Security & access → Personal API keys → New API key. Name the key and create it. ' +
+      'The key is shown once, right after creation.',
     fields: [
       {
         name: 'apiKey',
@@ -189,22 +226,23 @@ class LinearServiceSession extends BrowserFollowupServiceSession {
       throw new LoginFailedError('No page available in browser context.');
     }
 
-    const workspaceName = await waitForWorkspaceName(page);
-    await page.goto(newApiKeyUrl(workspaceName), { waitUntil: 'domcontentloaded' });
+    await waitForWorkspacePage(page);
+    await openNewApiKeyForm(page);
 
     // Fill in the key name
     const keyName = this.generateAppName();
-    const keyNameInput = page.locator('//*[@id="label"]');
+    const keyNameInput = page.locator('form input#label');
     await keyNameInput.waitFor({ timeout: DEFAULT_TIMEOUT_MS });
     await typeLikeHuman(page, keyNameInput, keyName);
 
-    // Click the Create button
-    const createButton = page.locator('button[type="submit"]');
+    // Click the Create button. The page behind the preferences dialog may have
+    // its own submit buttons, so only look inside the key creation form.
+    const createButton = page.locator('form:has(input#label) button[type="submit"]');
     await createButton.waitFor({ timeout: DEFAULT_TIMEOUT_MS });
     await createButton.click();
 
     // Wait for and extract the token from span element containing lin_api_ prefix
-    const tokenElement = page.locator("span:text-matches('^lin_api_')");
+    const tokenElement = page.locator("#apiKeyValue span:text-matches('^lin_api_')");
     await tokenElement.waitFor({ timeout: DEFAULT_TIMEOUT_MS });
 
     const token = await tokenElement.textContent();

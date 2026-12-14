@@ -233,7 +233,7 @@ async function curlDryRun(
     params.method,
     new Map(Object.entries(params.headers)),
     params.url,
-    body !== null
+    body?.length ?? null
   );
   const preparation = await prepareCurlInvocation(
     curlArguments,

@@ -79,12 +79,12 @@ describe('extractTargetUrl', () => {
 
 describe('buildCurlArguments', () => {
   it('should build GET request with URL only', () => {
-    const args = buildCurlArguments('GET', new Map(), 'https://api.example.com/test', false);
+    const args = buildCurlArguments('GET', new Map(), 'https://api.example.com/test', null);
     expect(args).toEqual(['--globoff', 'https://api.example.com/test']);
   });
 
   it('should add -X for non-GET methods', () => {
-    const args = buildCurlArguments('POST', new Map(), 'https://api.example.com/test', false);
+    const args = buildCurlArguments('POST', new Map(), 'https://api.example.com/test', null);
     expect(args).toEqual(['--globoff', '-X', 'POST', 'https://api.example.com/test']);
   });
 
@@ -93,7 +93,7 @@ describe('buildCurlArguments', () => {
       ['Content-Type', 'application/json'],
       ['Accept', 'application/json'],
     ]);
-    const args = buildCurlArguments('GET', headers, 'https://api.example.com/test', false);
+    const args = buildCurlArguments('GET', headers, 'https://api.example.com/test', null);
     expect(args).toContain('-H');
     expect(args).toContain('Content-Type: application/json');
     expect(args).toContain('Accept: application/json');
@@ -107,7 +107,7 @@ describe('buildCurlArguments', () => {
       ['Transfer-Encoding', 'chunked'],
       ['Keep-Alive', 'timeout=5'],
     ]);
-    const args = buildCurlArguments('GET', headers, 'https://api.example.com/test', false);
+    const args = buildCurlArguments('GET', headers, 'https://api.example.com/test', null);
     expect(args).toContain('Content-Type: application/json');
     expect(args.join(' ')).not.toContain('Connection');
     expect(args.join(' ')).not.toContain('Host');
@@ -123,7 +123,7 @@ describe('buildCurlArguments', () => {
       ['X-Latchkey-Gateway-Account', 'jou'],
       ['X-Latchkey-Gateway-No-Credentials', '1'],
     ]);
-    const args = buildCurlArguments('GET', headers, 'https://api.example.com/test', false);
+    const args = buildCurlArguments('GET', headers, 'https://api.example.com/test', null);
     expect(args).toContain('Content-Type: application/json');
     const joined = args.join('\n').toLowerCase();
     expect(joined).not.toContain('x-latchkey-gateway-password');
@@ -134,20 +134,101 @@ describe('buildCurlArguments', () => {
     expect(joined).not.toContain('jwt-payload');
   });
 
-  it('should add --data-binary @- when body is present', () => {
+  it('should stream the body from stdin with plain Content-Length framing', () => {
     const args = buildCurlArguments(
       'POST',
       new Map([['Content-Type', 'application/json']]),
       'https://api.example.com/test',
-      true
+      5
     );
-    expect(args).toContain('--data-binary');
-    expect(args).toContain('@-');
+    expect(args).toEqual([
+      '--globoff',
+      '-X',
+      'POST',
+      '-H',
+      'Content-Type: application/json',
+      '-H',
+      'Content-Length: 5',
+      '-H',
+      'Transfer-Encoding:',
+      '-H',
+      'Expect:',
+      '-T',
+      '-',
+      'https://api.example.com/test',
+    ]);
   });
 
-  it('should not add --data-binary when no body', () => {
-    const args = buildCurlArguments('POST', new Map(), 'https://api.example.com/test', false);
-    expect(args).not.toContain('--data-binary');
+  it('should state the length of the body actually read, not the announced one', () => {
+    const args = buildCurlArguments(
+      'POST',
+      new Map([['content-length', '999']]),
+      'https://api.example.com/test',
+      5
+    );
+    expect(args).toContain('Content-Length: 5');
+    expect(args).not.toContain('content-length: 999');
+  });
+
+  it('should keep the method of a GET request that has a body', () => {
+    const args = buildCurlArguments('GET', new Map(), 'https://api.example.com/test', 5);
+    expect(args.slice(0, 3)).toEqual(['--globoff', '-X', 'GET']);
+  });
+
+  it('should not read stdin when there is no body', () => {
+    const args = buildCurlArguments('POST', new Map(), 'https://api.example.com/test', null);
+    expect(args).not.toContain('-T');
+  });
+
+  it('should make curl send the piped body as is, to the URL as is', async () => {
+    interface ReceivedRequest {
+      readonly method: string | undefined;
+      readonly url: string | undefined;
+      readonly headers: http.IncomingHttpHeaders;
+      readonly body: string;
+    }
+    const received: ReceivedRequest[] = [];
+    const server = http.createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on('data', (chunk: Buffer) => chunks.push(chunk));
+      request.on('end', () => {
+        received.push({
+          method: request.method,
+          url: request.url,
+          headers: request.headers,
+          body: Buffer.concat(chunks).toString(),
+        });
+        response.end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      // Larger than a pipe holds, so that curl has to send while still reading.
+      const body = Buffer.alloc(300_000, 'x');
+      const args = buildCurlArguments(
+        'GET',
+        new Map([['Content-Type', 'application/json']]),
+        `http://127.0.0.1:${String(port)}/directory/`,
+        body.length
+      );
+      const curl = runStreaming(['-sS', ...args], { stdin: body });
+      curl.stdout.resume();
+      const result = await curl.completion;
+
+      expect(result.stderr).toBe('');
+      expect(result.returncode).toBe(0);
+      expect(received).toHaveLength(1);
+      expect(received[0]!.method).toBe('GET');
+      expect(received[0]!.url).toBe('/directory/');
+      expect(received[0]!.headers['content-length']).toBe(String(body.length));
+      expect(received[0]!.headers['content-type']).toBe('application/json');
+      expect(received[0]!.headers['transfer-encoding']).toBeUndefined();
+      expect(received[0]!.headers.expect).toBeUndefined();
+      expect(received[0]!.body).toBe(body.toString());
+    } finally {
+      server.close();
+    }
   });
 });
 
@@ -394,12 +475,12 @@ describe('gateway server', () => {
       // Verify method and body were forwarded
       expect(capturedCurlArgs).toContain('-X');
       expect(capturedCurlArgs).toContain('POST');
-      expect(capturedCurlArgs).toContain('--data-binary');
-      expect(capturedCurlArgs).toContain('@-');
+      expect(capturedCurlArgs.slice(-3, -1)).toEqual(['-T', '-']);
+      expect(capturedCurlArgs).toContain(`Content-Length: ${String(requestBody.length)}`);
       expect(capturedCurlStdin?.toString()).toBe(requestBody);
     });
 
-    it('should expose the real body (not the @- placeholder) to the permission check', async () => {
+    it('should expose the real body to the permission check', async () => {
       gateway = await createTestGateway();
       const requestBody = '{"channel":"C01","text":"hello"}';
 
@@ -409,10 +490,9 @@ describe('gateway server', () => {
         body: requestBody,
       });
 
-      // The body is streamed to curl via `--data-binary @-`, but the
-      // permission check must still see the actual payload.
+      // The body is streamed to curl via `-T -`, but the permission check
+      // must still see the actual payload.
       expect(capturedPermissionCheckBody).toBe(requestBody);
-      expect(capturedPermissionCheckBody).not.toBe('@-');
     });
 
     function bodyInPieces(pieces: readonly string[]): ReadableStream<Uint8Array> {
@@ -456,7 +536,7 @@ describe('gateway server', () => {
       expect(response.status).toBe(413);
     });
 
-    it('should sign the real body with AWS SigV4 rather than the @- placeholder', async () => {
+    it('should sign the real body with AWS SigV4', async () => {
       gateway = await createTestGateway(
         {
           aws: {

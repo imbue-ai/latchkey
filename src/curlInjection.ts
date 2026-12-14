@@ -125,7 +125,7 @@ function buildPermissionCheckRequest(
     throw error;
   }
   // When the real body was supplied out-of-band, rebuild the request so the
-  // permission check sees the actual payload instead of the `@-` placeholder.
+  // permission check sees the actual payload, which the arguments do not carry.
   if (outOfBandRequestBody !== undefined && outOfBandRequestBody !== null) {
     // Handed over as a stream because a `Request` copies a buffer it is given
     // as the body, even if no check ever reads it; a stream hands the same
@@ -223,12 +223,11 @@ export async function prepareCurlInvocation(
   dependencies: CurlInjectionDependencies,
   /**
    * The actual request body, when the caller has it available in memory but
-   * passes it to curl out-of-band (e.g. the gateway streams it via
-   * `--data-binary @-` on stdin). In that case the parsed curl arguments only
-   * contain the placeholder `@-`, so both the permission check and any
-   * payload-signing credential type (AWS SigV4) would otherwise see `"@-"` as
-   * the body. Supplying it here lets them inspect the real body without
-   * changing how curl is actually invoked.
+   * passes it to curl out-of-band (e.g. the gateway streams it via `-T -` on
+   * stdin). In that case the parsed curl arguments do not contain the body, so
+   * neither the permission check nor any payload-signing credential type (AWS
+   * SigV4) would otherwise see it. Supplying it here lets them inspect the
+   * real body without changing how curl is actually invoked.
    */
   outOfBandRequestBody?: Buffer | null
 ): Promise<CurlInvocationPreparation> {
