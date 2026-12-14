@@ -582,6 +582,9 @@ export async function handleGatewayRequest(
     const curlArgs = ['-sS', '-N', '-D', headerFile, ...allArguments];
 
     const curl = deps.runCurlStreaming(curlArgs, { stdin: body ?? undefined });
+    // The body now belongs to curl's standard input alone, so that it can be
+    // freed once written rather than kept for as long as the response takes.
+    body = null;
     // A client that goes away has no use for the rest of the response.
     response.on('close', curl.kill);
 
