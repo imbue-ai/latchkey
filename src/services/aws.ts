@@ -31,9 +31,9 @@ function sha256HexOfText(text: string): string {
  * Resolve the bytes curl will actually send, which is what SigV4 must hash.
  *
  * Callers that stream the payload to curl out-of-band (the gateway pipes it in
- * via `--data-binary @-`) pass it explicitly. Otherwise the payload has to come
- * from the arguments: a `@file` reference is read from disk, while a body that
- * only exists on curl's stdin, or one curl assembles itself, cannot be signed.
+ * via `-T -`) pass it explicitly. Otherwise the payload has to come from the
+ * arguments: a `@file` reference is read from disk, while a body that only
+ * exists on curl's stdin, or one curl assembles itself, cannot be signed.
  */
 function resolveRequestBody(
   curlArguments: readonly string[],

@@ -157,13 +157,15 @@ export function buildCurlArguments(
   method: string,
   headers: ReadonlyMap<string, string>,
   targetUrl: string,
-  hasBody: boolean
+  bodySize: number | null
 ): readonly string[] {
   // One incoming request must become exactly one upstream request, to the URL
   // the permission check saw, so curl must not expand `{}` / `[]` in it.
   const args: string[] = ['--globoff'];
 
-  if (method !== 'GET') {
+  // The method is spelled out whenever there is a body, because `-T` would
+  // otherwise turn the request into a PUT.
+  if (method !== 'GET' || bodySize !== null) {
     args.push('-X', method);
   }
 
@@ -172,11 +174,29 @@ export function buildCurlArguments(
     if (HOP_BY_HOP_HEADERS.has(lowerName) || GATEWAY_INTERNAL_HEADERS.has(lowerName)) {
       continue;
     }
+    // Restated below from the body actually read.
+    if (bodySize !== null && lowerName === 'content-length') {
+      continue;
+    }
     args.push('-H', `${name}: ${value}`);
   }
 
-  if (hasBody) {
-    args.push('--data-binary', '@-');
+  if (bodySize !== null) {
+    // `-T -` makes curl send its standard input as it reads it, where
+    // `--data-binary @-` would first collect all of it in memory. curl cannot
+    // tell the size of what it is piped, so the length is stated here, and the
+    // chunked encoding and `Expect: 100-continue` it would otherwise resort to
+    // are switched off.
+    args.push(
+      '-H',
+      `Content-Length: ${String(bodySize)}`,
+      '-H',
+      'Transfer-Encoding:',
+      '-H',
+      'Expect:',
+      '-T',
+      '-'
+    );
   }
 
   args.push(targetUrl);
@@ -486,7 +506,7 @@ export async function handleGatewayRequest(
     method,
     rawHeadersToMap(request.rawHeaders),
     targetUrl,
-    body !== null
+    body?.length ?? null
   );
 
   // Honor the account the client selected with `--account`. The CLI forwards
@@ -514,10 +534,9 @@ export async function handleGatewayRequest(
   let allArguments: readonly string[];
   try {
     if (isNoCredentialsRequest) {
-      // The gateway forwards the body to curl out-of-band via `--data-binary
-      // @-` on stdin, so the parsed curl arguments only carry the `@-`
-      // placeholder. Hand the real body over so the permission check inspects
-      // the actual payload.
+      // The gateway forwards the body to curl out-of-band via `-T -` on stdin,
+      // so the parsed curl arguments carry no body at all. Hand the real body
+      // over so the permission check inspects the actual payload.
       await ensureCurlRequestIsPermitted(curlArguments, permissionCheckDependencies, body);
       allArguments = curlArguments;
     } else {
@@ -533,11 +552,11 @@ export async function handleGatewayRequest(
             diagnosticHeaders: deps.config.diagnosticHeaders,
             account,
           },
-          // The gateway forwards the body to curl out-of-band via
-          // `--data-binary @-` on stdin, so the parsed curl arguments only carry
-          // the `@-` placeholder. Hand the real body to the pipeline so the
-          // permission check inspects the actual payload and payload-signing
-          // credentials (AWS SigV4) hash the bytes curl really sends.
+          // The gateway forwards the body to curl out-of-band via `-T -` on
+          // stdin, so the parsed curl arguments carry no body at all. Hand the
+          // real body to the pipeline so the permission check inspects the
+          // actual payload and payload-signing credentials (AWS SigV4) hash the
+          // bytes curl really sends.
           body
         )
       ).curlArguments;
