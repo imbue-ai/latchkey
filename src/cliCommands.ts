@@ -25,6 +25,7 @@ import {
   NoServiceForUrlError,
   prepareCurlInvocation,
   type CurlInvocationPreparation,
+  RequestBodyNotAllowedError,
   RequestNotPermittedError,
   UrlExtractionFailedError,
 } from './curlInjection.js';
@@ -84,6 +85,7 @@ import {
   type LoginFlow,
 } from './services/index.js';
 import {
+  CurlBodyNotAllowedError,
   CurlParseError,
   extractUrlFromCurlArguments,
   run as curlRun,
@@ -1237,6 +1239,10 @@ export function registerCommands(program: Command, deps: CliDependencies): void 
         try {
           targetUrl = extractUrlFromCurlArguments(curlArguments);
         } catch (error) {
+          if (error instanceof CurlBodyNotAllowedError) {
+            deps.errorLog(new RequestBodyNotAllowedError(error).message);
+            deps.exit(1);
+          }
           if (error instanceof CurlParseError) {
             if (error.message) {
               deps.errorLog(`${ErrorMessages.couldNotExtractUrlBrief} ${error.message}`);
@@ -1331,6 +1337,7 @@ export function registerCommands(program: Command, deps: CliDependencies): void 
         }
         if (
           error instanceof UrlExtractionFailedError ||
+          error instanceof RequestBodyNotAllowedError ||
           error instanceof NoServiceForUrlError ||
           error instanceof NoCredentialsForServiceError ||
           error instanceof CredentialsExpiredError ||

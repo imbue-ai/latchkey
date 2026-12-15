@@ -4,14 +4,14 @@
 
 import { spawn, spawnSync, SpawnSyncReturns } from 'node:child_process';
 import { Readable } from 'node:stream';
-import { CurlParseError, parseCurlArgs } from '@imbue-ai/detent';
+import { CurlBodyNotAllowedError, CurlParseError, parseCurlArgs } from '@imbue-ai/detent';
 import { getConfig } from './config.js';
 import { maybeConceal } from './curlArgumentConcealment.js';
 
 // Re-export detent's curl-parsing primitives so the rest of the codebase can
 // treat `./curl.js` as the single entry point for curl parsing and doesn't
 // have to depend on detent directly.
-export { CurlParseError, parseCurlArgs };
+export { CurlBodyNotAllowedError, CurlParseError, parseCurlArgs };
 
 export interface CurlResult {
   readonly returncode: number;
