@@ -27,13 +27,31 @@ interface ExchangeRequest {
   readonly body: Record<string, unknown>;
 }
 
-/** Stub curl's code exchange, recording what was sent. */
-function stubKeyExchange(stdout: string, returncode = 0, stderr = ''): ExchangeRequest[] {
+const KEY_INFO_URL = 'https://openrouter.ai/api/v1/key';
+const USER_ID = 'user_2dHFtVWx2n56w6HkM0000000000';
+const KEY_INFO = JSON.stringify({
+  data: { label: 'sk-or-v1-012...def', creator_user_id: USER_ID },
+});
+
+/**
+ * Stub curl: the code exchange (recording what was sent) and the key lookup
+ * that follows a successful one.
+ */
+function stubKeyExchange(
+  stdout: string,
+  returncode = 0,
+  stderr = '',
+  keyInfo = KEY_INFO
+): ExchangeRequest[] {
   const requests: ExchangeRequest[] = [];
   setAsyncSubprocessRunner((args) => {
+    const url = args[args.length - 1] ?? '';
+    if (url === KEY_INFO_URL) {
+      return Promise.resolve({ returncode: 0, stdout: Buffer.from(keyInfo), stderr: '' });
+    }
     const bodyIndex = args.indexOf('-d');
     requests.push({
-      url: args[args.length - 1] ?? '',
+      url,
       body: JSON.parse(args[bodyIndex + 1] ?? '{}') as Record<string, unknown>,
     });
     return Promise.resolve({ returncode, stdout: Buffer.from(stdout), stderr });
@@ -122,7 +140,7 @@ describe('OpenRouter browser login', () => {
 
     expect(result.credentials).toBeInstanceOf(AuthorizationBearer);
     expect((result.credentials as AuthorizationBearer).token).toBe(API_KEY);
-    expect(result.account).toBe(DEFAULT_ACCOUNT);
+    expect(result.account).toBe(USER_ID);
 
     expect(openedUrls).toHaveLength(1);
     expect(openedUrls[0]?.searchParams.get('key_label')).toMatch(/^Latchkey-/);
@@ -134,6 +152,22 @@ describe('OpenRouter browser login', () => {
     expect(exchanges[0]?.url).toBe('https://openrouter.ai/api/v1/auth/keys');
     expect(exchanges[0]?.body.code).toBe('the-code');
     expect(exchanges[0]?.body.code_challenge_method).toBe('S256');
+  });
+
+  it.each([
+    [
+      'no creator',
+      JSON.stringify({ data: { label: 'sk-or-v1-012...def', creator_user_id: null } }),
+    ],
+    ['an error', JSON.stringify({ error: { message: 'Internal Server Error', code: 500 } })],
+    ['no JSON', '<html>Bad gateway</html>'],
+  ])('falls back to the default account when the key lookup yields %s', async (_, keyInfo) => {
+    stubBrowserAuthorizingWithCode('the-code');
+    stubKeyExchange(JSON.stringify({ key: API_KEY }), 0, '', keyInfo);
+
+    const result = await logInWithSystemBrowser();
+
+    expect(result.account).toBe(DEFAULT_ACCOUNT);
   });
 
   it('proves the code with the verifier behind the challenge it sent', async () => {

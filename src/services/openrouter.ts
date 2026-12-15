@@ -13,7 +13,11 @@
 
 import type { Browser, BrowserContext, Response } from 'playwright';
 import { type ApiCredentials, AuthorizationBearer } from '../apiCredentials/base.js';
-import { DEFAULT_ACCOUNT, tryParseJson } from '../apiCredentials/account.js';
+import {
+  DEFAULT_ACCOUNT,
+  fetchAccountFromEndpoint,
+  tryParseJson,
+} from '../apiCredentials/account.js';
 import { runCapturedAsync } from '../curl.js';
 import type { EncryptedStorage } from '../encryptedStorage.js';
 import {
@@ -42,8 +46,9 @@ const OPENROUTER_AUTHORIZATION_URL = 'https://openrouter.ai/auth';
 
 const OPENROUTER_KEY_EXCHANGE_URL = 'https://openrouter.ai/api/v1/auth/keys';
 
-// GET /api/v1/key returns the calling key's metadata (label, usage, limit) and
-// answers 200 for any valid key, so it doubles as the credential check.
+// GET /api/v1/key returns the calling key's metadata (label, usage, limit, the
+// id of the user who created it) and answers 200 for any valid key, so it
+// serves both the credential check and the account lookup.
 const OPENROUTER_KEY_INFO_URL = 'https://openrouter.ai/api/v1/key';
 
 // OpenRouter allows localhost callbacks on any port; this is the path its docs use.
@@ -187,8 +192,21 @@ export class Openrouter extends Service {
     return `latchkey auth set ${serviceName} -H "Authorization: Bearer <token>"`;
   }
 
-  // No getAccount: an OpenRouter API key has no queryable user-identity
-  // endpoint, so accounts here are named by the user via `--account`.
+  // OpenRouter exposes neither an e-mail nor a handle to an API key; the id of
+  // the user who created the key is the only identity there is.
+  override getAccount(apiCredentials: ApiCredentials): Promise<string | null> {
+    return fetchAccountFromEndpoint(
+      apiCredentials,
+      this.credentialCheckCurlArguments,
+      (responseBody) => {
+        const response = tryParseJson(responseBody) as {
+          data?: { creator_user_id?: unknown } | null;
+        } | null;
+        const userId = response?.data?.creator_user_id;
+        return typeof userId === 'string' && userId !== '' ? userId : null;
+      }
+    );
+  }
 
   override getSession(appNamePrefix: string): OpenrouterServiceSession {
     return new OpenrouterServiceSession(this, appNamePrefix);
