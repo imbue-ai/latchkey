@@ -1,10 +1,9 @@
 /**
  * OpenRouter service implementation.
  *
- * OpenRouter issues personal API keys from the dashboard, and a key's value is
- * revealed exactly once at creation time (like Linear). We sign the user into
- * openrouter.ai, create a fresh API key on their behalf, and read its value from
- * the one-time reveal dialog.
+ * Browser login runs OpenRouter's documented OAuth PKCE flow
+ * (https://openrouter.ai/docs/guides/overview/auth/oauth.md), which issues an
+ * ordinary API key and needs no app registered with OpenRouter.
  *
  * The OpenRouter API is OpenAI-compatible: every request authenticates with a
  * single `Authorization: Bearer sk-or-v1-...` header, so we store an
@@ -12,303 +11,160 @@
  * matching request.
  */
 
-import type { Response, BrowserContext, Page } from 'playwright';
-import { ApiCredentials, AuthorizationBearer } from '../apiCredentials/base.js';
-import { typeLikeHuman } from '../playwrightUtils.js';
+import type { Browser, BrowserContext, Response } from 'playwright';
+import { type ApiCredentials, AuthorizationBearer } from '../apiCredentials/base.js';
+import { DEFAULT_ACCOUNT, tryParseJson } from '../apiCredentials/account.js';
+import { runCapturedAsync } from '../curl.js';
+import type { EncryptedStorage } from '../encryptedStorage.js';
 import {
-  Service,
-  BrowserFollowupServiceSession,
-  FollowupWork,
+  buildLoopbackRedirectUri,
+  generateCodeChallenge,
+  generateCodeVerifier,
+  startOAuthCallbackServer,
+} from '../oauthUtils.js';
+import type { BrowserLaunchOptions } from '../playwrightUtils.js';
+import {
   LoginFailedError,
-  type ManualCredentialForm,
+  Service,
+  ServiceSession,
+  type LoginOptions,
+  type LoginResult,
 } from './core/base.js';
-
-const DEFAULT_TIMEOUT_MS = 12000;
+import { withOAuthLoginBrowser } from './core/oauthLoginBrowser.js';
 
 // The OpenRouter REST API (OpenAI-compatible), served under /api/v1.
 const OPENROUTER_API_BASE_URL = 'https://openrouter.ai/api/v1/';
 
 const OPENROUTER_LOGIN_URL = 'https://openrouter.ai/sign-in';
 
-// The dashboard's API-keys page. It redirects to the workspace-scoped keys page
-// (/workspaces/<workspace>/keys); a plain goto follows that redirect.
-const OPENROUTER_KEYS_URL = 'https://openrouter.ai/keys';
+// Where the user authorizes the new key. It takes care of signing in as well.
+const OPENROUTER_AUTHORIZATION_URL = 'https://openrouter.ai/auth';
+
+const OPENROUTER_KEY_EXCHANGE_URL = 'https://openrouter.ai/api/v1/auth/keys';
 
 // GET /api/v1/key returns the calling key's metadata (label, usage, limit) and
 // answers 200 for any valid key, so it doubles as the credential check.
 const OPENROUTER_KEY_INFO_URL = 'https://openrouter.ai/api/v1/key';
 
-// Dashboard host, and the path prefixes served before the user is signed in.
-const OPENROUTER_HOST = 'openrouter.ai';
-const OPENROUTER_PRE_LOGIN_PATH_PATTERN = /^\/(sign-in|sign-up|signin|signup|sso|oauth|auth)/i;
+// OpenRouter allows localhost callbacks on any port; this is the path its docs use.
+const OPENROUTER_CALLBACK_PATH = '/callback';
 
-// Clerk names its sign-in cookie `__session`, before any instance suffix.
-const OPENROUTER_SESSION_COOKIE_NAME_PREFIX = '__session';
+// Only prefills the authorization form; the user can still pick an expiry.
+const OPENROUTER_KEY_EXPIRATION = 'never';
 
-// OpenRouter keys are prefixed `sk-or-v1-`. A response can also carry a short
-// preview of the key (`sk-or-v1-214`), so the longest match is the one that is a
-// whole key; anything shorter than this minimum is a fragment and is ignored.
-const OPENROUTER_KEY_PATTERN = /sk-or-v1-[A-Za-z0-9]+/g;
-const OPENROUTER_KEY_MIN_LENGTH = 40;
+const KEY_EXCHANGE_TIMEOUT_SECONDS = 30;
 
-// The dashboard creates a key by POSTing here. Its response carries the new key,
-// which is the only place the full value is available: the reveal dialog masks it
-// on screen and keeps no copy in the DOM.
-const OPENROUTER_CREATE_KEY_URL_PREFIX =
-  'https://openrouter.ai/api/frontend/v1/private/workspace/workspace-api-keys';
-
-// The create-key dialog's two required choices. Both lists end with the least
-// restrictive option ("No expiration", "No limit"), which is what a stored
-// credential wants, so the last option is taken from each. Going by position
-// rather than by label keeps this out of the UI's wording and its locale.
-const OPENROUTER_EXPIRATION_CONTROL_SELECTOR = 'button#expiration';
-const OPENROUTER_CREDIT_LIMIT_CONTROL_SELECTOR = 'button#limit';
-
-// The control that opens the create-key dialog. Its label is display copy that
-// can be renamed, so accept the plausible labels rather than one exact string.
-const CREATE_KEY_BUTTON_NAME_PATTERN = /^(new key|create key|create api key|new api key)$/i;
-
-/**
- * The path of an `openrouter.ai` page, or null for any other host and for the
- * pages that are served before the user is signed in. The marketing root ("/")
- * counts: it is where a sign-in lands.
- */
-function signedInPath(rawUrl: string): string | null {
-  let url: URL;
-  try {
-    url = new URL(rawUrl);
-  } catch {
-    return null;
+export class OpenrouterKeyExchangeError extends LoginFailedError {
+  constructor(detail: string) {
+    super(`OpenRouter did not issue an API key: ${detail}`);
+    this.name = 'OpenrouterKeyExchangeError';
   }
-  if (url.hostname !== OPENROUTER_HOST) {
-    return null;
+}
+
+export interface OpenrouterAuthorizationRequest {
+  readonly callbackUrl: string;
+  readonly codeChallenge: string;
+  readonly keyLabel: string;
+  readonly state: string;
+}
+
+export function buildOpenrouterAuthorizationUrl(request: OpenrouterAuthorizationRequest): string {
+  const url = new URL(OPENROUTER_AUTHORIZATION_URL);
+  url.searchParams.set('callback_url', request.callbackUrl);
+  url.searchParams.set('code_challenge', request.codeChallenge);
+  url.searchParams.set('code_challenge_method', 'S256');
+  url.searchParams.set('key_label', request.keyLabel);
+  url.searchParams.set('expiration', OPENROUTER_KEY_EXPIRATION);
+  url.searchParams.set('state', request.state);
+  return url.toString();
+}
+
+// OpenRouter reports errors as `{"error": {"message": ...}}`, but the body may be anything.
+function describeFailedExchange(body: string): string {
+  const data = tryParseJson(body) as { error?: { message?: unknown } | null } | null;
+  const message = data?.error?.message;
+  if (typeof message === 'string' && message !== '') {
+    return message;
   }
-  if (OPENROUTER_PRE_LOGIN_PATH_PATTERN.test(url.pathname)) {
-    return null;
-  }
-  return url.pathname;
+  return body.trim() === '' ? 'empty response' : 'unexpected response';
 }
 
-/**
- * Whether a URL is a dashboard page, i.e. one only a signed-in user gets. The
- * marketing root does not count: a signed-out visitor lands there too.
- */
-function isDashboardUrl(rawUrl: string): boolean {
-  const path = signedInPath(rawUrl);
-  return path !== null && path !== '' && path !== '/';
-}
-
-/**
- * Whether the browser holds an OpenRouter sign-in. Clerk writes `__session`
- * when the user signs in and drops it when they sign out; only its presence is
- * read, never its value.
- */
-function holdsSessionCookie(cookies: readonly { name: string; value: string; domain: string }[]) {
-  return cookies.some(
-    (cookie) =>
-      cookie.name.startsWith(OPENROUTER_SESSION_COOKIE_NAME_PREFIX) &&
-      cookie.value !== '' &&
-      cookie.domain.replace(/^\./, '').endsWith(OPENROUTER_HOST)
-  );
-}
-
-/**
- * The full key in a body, which may hold several shorter fragments as well.
- * Exported for the test that pins the choice.
- */
-export function keyFromCreateResponseBody(body: string): string | null {
-  let longest: string | null = null;
-  for (const match of body.matchAll(OPENROUTER_KEY_PATTERN)) {
-    if (match[0].length < OPENROUTER_KEY_MIN_LENGTH) {
-      continue;
-    }
-    if (longest === null || match[0].length > longest.length) {
-      longest = match[0];
-    }
-  }
-  return longest;
-}
-
-/**
- * The key OpenRouter mints, read from the response that creates it.
- */
-function waitForCreatedKey(page: Page): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const stopWatching = () => {
-      clearTimeout(timer);
-      page.off('response', onResponse);
-    };
-    const fail = (error: LoginFailedError) => {
-      stopWatching();
-      reject(error);
-    };
-    const timer = setTimeout(() => {
-      fail(new LoginFailedError('OpenRouter did not reveal a new API key.'));
-    }, DEFAULT_TIMEOUT_MS);
-    const onResponse = (response: Response) => {
-      if (response.request().method() !== 'POST') {
-        return;
-      }
-      if (!response.url().startsWith(OPENROUTER_CREATE_KEY_URL_PREFIX)) {
-        return;
-      }
-      void response
-        .text()
-        .then((body) => {
-          const key = keyFromCreateResponseBody(body);
-          if (key !== null) {
-            stopWatching();
-            resolve(key);
-          }
-        })
-        .catch(() => undefined);
-    };
-    page.on('response', onResponse);
-  });
-}
-
-/** Open a select-like control and take its last option. */
-async function chooseLastOption(page: Page, controlSelector: string): Promise<void> {
-  const control = page.locator(controlSelector);
-  await control.waitFor({ timeout: DEFAULT_TIMEOUT_MS });
-  await control.click();
-  const options = page.getByRole('option');
-  await options.first().waitFor({ timeout: DEFAULT_TIMEOUT_MS });
-  await options.last().click();
-}
-
-class OpenrouterServiceSession extends BrowserFollowupServiceSession {
-  protected readonly followupWork = FollowupWork.CreateApiToken;
-  override readonly manualCredentialForm: ManualCredentialForm = {
-    instructions:
-      `To finish by hand, open ${OPENROUTER_KEYS_URL} in the other tab of this window, ` +
-      'create a key, and copy the value the dialog reveals.',
-    fields: [
-      {
-        name: 'apiKey',
-        label: 'API key',
-        hint: 'Starts with "sk-or-v1-".',
-      },
+async function exchangeCodeForKey(code: string, codeVerifier: string): Promise<string> {
+  const result = await runCapturedAsync(
+    [
+      '-sS',
+      '-X',
+      'POST',
+      '-H',
+      'Content-Type: application/json',
+      '-d',
+      JSON.stringify({ code, code_verifier: codeVerifier, code_challenge_method: 'S256' }),
+      OPENROUTER_KEY_EXCHANGE_URL,
     ],
-    buildCredentials: (values) => new AuthorizationBearer(values.get('apiKey')),
-  };
-  private isLoggedIn = false;
-
-  onResponse(response: Response): void {
-    if (this.isLoggedIn) {
-      return;
-    }
-    if (response.request().resourceType() !== 'document') {
-      return;
-    }
-    if (response.status() < 200 || response.status() >= 400) {
-      return;
-    }
-    if (isDashboardUrl(response.url())) {
-      this.isLoggedIn = true;
-    }
+    KEY_EXCHANGE_TIMEOUT_SECONDS
+  );
+  if (result.returncode !== 0) {
+    throw new OpenrouterKeyExchangeError(
+      `the request failed (curl exit code ${result.returncode.toString()}): ${result.stderr.trim()}`
+    );
   }
+  const data = tryParseJson(result.stdout) as { key?: unknown } | null;
+  if (typeof data?.key !== 'string' || data.key === '') {
+    throw new OpenrouterKeyExchangeError(describeFailedExchange(result.stdout));
+  }
+  return data.key;
+}
 
-  /**
-   * Watch the page and its cookies, not only its responses.
-   *
-   * OpenRouter resolves the Clerk session in the browser: the document served
-   * for /sign-in is the sign-in page even for a user who already has a session,
-   * and sign-in then moves the page on without a document load -- to /activity
-   * for some accounts, to the marketing root for others. No document response is
-   * ever made for either, so waiting for one left the command hanging after the
-   * user had already signed in, which is the reported bug.
-   *
-   * So the signal is the session cookie Clerk writes at sign-in, which is there
-   * whichever page the app moves to, and which a sign-out removes. The sign-in
-   * pages are the one place it does not prove a usable login: an expired cookie
-   * bounces the browser there, and it only gets fixed by signing in again.
-   */
-  override async whileWaitingForLogin(page: Page): Promise<void> {
-    if (this.isLoggedIn || signedInPath(page.url()) === null) {
-      return;
-    }
-    this.isLoggedIn = holdsSessionCookie(await page.context().cookies());
+class OpenrouterServiceSession extends ServiceSession {
+  override readonly supportsSystemBrowser = true;
+
+  onResponse(_response: Response): void {
+    // Not used -- login() is overridden entirely.
   }
 
   protected isLoginComplete(): boolean {
-    return this.isLoggedIn;
+    // Not used -- login() is overridden entirely.
+    return false;
   }
 
-  protected async performBrowserFollowup(
-    context: BrowserContext,
+  protected finalizeCredentials(
+    _browser: Browser,
+    _context: BrowserContext,
     _oldCredentials?: ApiCredentials
   ): Promise<ApiCredentials | null> {
-    const page = context.pages()[0];
-    if (!page) {
-      throw new LoginFailedError('No page available in browser context.');
-    }
+    // Not used -- login() is overridden entirely.
+    return Promise.resolve(null);
+  }
 
-    await page.goto(OPENROUTER_KEYS_URL, { waitUntil: 'domcontentloaded' });
+  override async login(
+    encryptedStorage: EncryptedStorage,
+    launchOptions: BrowserLaunchOptions = {},
+    _oldCredentials?: ApiCredentials,
+    loginOptions: LoginOptions = {}
+  ): Promise<LoginResult> {
+    return withOAuthLoginBrowser(encryptedStorage, launchOptions, loginOptions, async (browser) => {
+      const { port, codePromise, state } = await startOAuthCallbackServer(
+        browser.closeSignal,
+        OPENROUTER_CALLBACK_PATH,
+        { validateState: true }
+      );
+      const codeVerifier = generateCodeVerifier();
 
-    // A stale or otherwise unusable session lands back on the sign-in page,
-    // where there is no create-key control to wait for. Report that instead of
-    // letting a locator timeout describe it.
-    const createKeyButton = page.getByRole('button', { name: CREATE_KEY_BUTTON_NAME_PATTERN });
-    try {
-      await createKeyButton.first().waitFor({ timeout: DEFAULT_TIMEOUT_MS });
-    } catch {
-      if (!isDashboardUrl(page.url())) {
-        throw new LoginFailedError(
-          'OpenRouter sent the browser back to its sign-in page instead of the API-keys page.'
-        );
-      }
-      throw new LoginFailedError('The OpenRouter API-keys page has no create-key control.');
-    }
-    // Open the create-key dialog. The keys page is a heavy client-rendered
-    // table, so the trigger can sit in the DOM before React attaches its click
-    // handler; a too-early click is a no-op. Click until the dialog's name field
-    // actually appears (guarding against re-clicking an already-open dialog,
-    // whose overlay would swallow the click).
-    const nameInput = page.locator('input#name');
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const alreadyOpen = await nameInput.isVisible().catch(() => false);
-      if (!alreadyOpen) {
-        await createKeyButton
-          .first()
-          .click()
-          .catch(() => undefined);
-      }
-      try {
-        await nameInput.waitFor({ timeout: 3000 });
-        break;
-      } catch {
-        if (attempt === 4) {
-          throw new LoginFailedError('OpenRouter create-key dialog did not open.');
-        }
-      }
-    }
+      await browser.open(
+        buildOpenrouterAuthorizationUrl({
+          callbackUrl: buildLoopbackRedirectUri(port, OPENROUTER_CALLBACK_PATH),
+          codeChallenge: generateCodeChallenge(codeVerifier),
+          // A recognizable name, so the user can find the key and revoke it.
+          keyLabel: this.generateAppName(),
+          state,
+        })
+      );
 
-    // Give the key a recognizable name so the user can find and revoke it.
-    const keyName = this.generateAppName();
-    await typeLikeHuman(page, nameInput, keyName);
-
-    // A bare [role="dialog"] is ambiguous on this page (a hidden
-    // email-verification dialog and a password-manager modal match it too),
-    // which makes every locator under it strict-mode-fail. Identify the dialog
-    // by the name field it holds rather than by its title, which is display copy
-    // that changes with the UI.
-    const dialog = page.locator('[role="dialog"]', { has: page.locator('input#name') }).first();
-
-    // The dialog also requires an expiration and a credit limit before it will
-    // create anything; without them the Create button stays disabled and the
-    // click below does nothing.
-    await chooseLastOption(page, OPENROUTER_EXPIRATION_CONTROL_SELECTOR);
-    await chooseLastOption(page, OPENROUTER_CREDIT_LIMIT_CONTROL_SELECTOR);
-
-    // The created key is watched for before the click, so the response cannot be
-    // missed while the dialog animates open.
-    const createdKey = waitForCreatedKey(page);
-    await dialog.getByRole('button', { name: 'Create', exact: true }).click();
-
-    const apiKey = await createdKey;
-    await page.close();
-    return new AuthorizationBearer(apiKey);
+      const code = await codePromise;
+      const credentials = new AuthorizationBearer(await exchangeCodeForKey(code, codeVerifier));
+      const account = (await this.service.getAccount?.(credentials)) ?? DEFAULT_ACCOUNT;
+      return { credentials, account };
+    });
   }
 }
 
@@ -318,7 +174,10 @@ export class Openrouter extends Service {
   readonly baseApiUrls = [OPENROUTER_API_BASE_URL] as const;
   readonly loginUrl = OPENROUTER_LOGIN_URL;
   readonly info =
-    'OpenRouter unified LLM API (OpenAI-compatible). Docs: https://openrouter.ai/docs/llms.txt';
+    'OpenRouter unified LLM API (OpenAI-compatible). Docs: https://openrouter.ai/docs/llms.txt. ' +
+    'Browser login creates an API key on the account, which can spend its credits ' +
+    'within whatever limit was chosen when authorizing; it is listed (and can be revoked) ' +
+    'at https://openrouter.ai/keys.';
 
   // GET /api/v1/key returns 200 for any valid key; the stored bearer header is
   // added by the credential before the request is sent.

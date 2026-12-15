@@ -1,205 +1,210 @@
-/**
- * Tests for the OpenRouter browser login, with the page, its cookies and the
- * responses fed in by hand instead of by a browser.
- *
- * The bug these pin down: OpenRouter resolves the sign-in inside the page. The
- * document served for /sign-in is the sign-in page even for a user who already
- * has a session, and the move away from it is a client-side route change -- to
- * the marketing root ("/") after a plain sign-in, not to a dashboard path. No
- * document response is ever made for the page the user ends up on, so detection
- * that only watched responses never fired, and `latchkey auth browser
- * openrouter` waited after the user had already signed in.
- */
+// The system browser and curl are stubbed, so logins run without a browser or network.
 
-import { describe, it, expect } from 'vitest';
-import type { Page, Response } from 'playwright';
-import { OPENROUTER, keyFromCreateResponseBody } from '../src/services/openrouter.js';
+import { createHash } from 'node:crypto';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import {
+  OPENROUTER,
+  OpenrouterKeyExchangeError,
+  buildOpenrouterAuthorizationUrl,
+} from '../src/services/openrouter.js';
+import { AuthorizationBearer } from '../src/apiCredentials/base.js';
+import { DEFAULT_ACCOUNT } from '../src/apiCredentials/account.js';
+import { EncryptedStorage } from '../src/encryptedStorage.js';
+import { resetAsyncSubprocessRunner, setAsyncSubprocessRunner } from '../src/curl.js';
+import { BUILTIN_SERVICE_REGISTRY } from './builtinServiceRegistry.js';
+import * as systemBrowser from '../src/systemBrowser.js';
 
-const SIGN_IN_URL = 'https://openrouter.ai/sign-in';
-const ROOT_URL = 'https://openrouter.ai/';
-const ACTIVITY_URL = 'https://openrouter.ai/activity';
-const KEYS_URL = 'https://openrouter.ai/workspaces/default/keys';
+const API_KEY = 'sk-or-v1-0123456789abcdef0123456789abcdef0123456789abcdef';
+const TEST_ENCRYPTION_KEY = 'dGVzdGtleXRlc3RrZXl0ZXN0a2V5dGVzdGtleXRlc3Q=';
 
-const SESSION_COOKIE = { name: '__session', value: 'a-jwt', domain: 'openrouter.ai' };
+afterEach(() => {
+  vi.restoreAllMocks();
+  resetAsyncSubprocessRunner();
+});
 
-type OpenrouterSession = ReturnType<typeof OPENROUTER.getSession>;
-interface Cookie {
-  name: string;
-  value: string;
-  domain: string;
+interface ExchangeRequest {
+  readonly url: string;
+  readonly body: Record<string, unknown>;
 }
 
-function startLogin(): OpenrouterSession {
-  return OPENROUTER.getSession('latchkey');
+/** Stub curl's code exchange, recording what was sent. */
+function stubKeyExchange(stdout: string, returncode = 0, stderr = ''): ExchangeRequest[] {
+  const requests: ExchangeRequest[] = [];
+  setAsyncSubprocessRunner((args) => {
+    const bodyIndex = args.indexOf('-d');
+    requests.push({
+      url: args[args.length - 1] ?? '',
+      body: JSON.parse(args[bodyIndex + 1] ?? '{}') as Record<string, unknown>,
+    });
+    return Promise.resolve({ returncode, stdout: Buffer.from(stdout), stderr });
+  });
+  return requests;
 }
 
-/** A page parked at `pageUrl`, whose browser holds `cookies`. */
-function pageAt(pageUrl: string, cookies: readonly Cookie[] = []): Page {
-  return {
-    url: () => pageUrl,
-    context: () => ({ cookies: () => Promise.resolve(cookies) }),
-  } as unknown as Page;
+/** Stub the system browser to return the code straight to the callback; returns the URLs opened. */
+function stubBrowserAuthorizingWithCode(code: string): URL[] {
+  const openedUrls: URL[] = [];
+  vi.spyOn(systemBrowser, 'openInSystemBrowser').mockImplementation(async (rawUrl: string) => {
+    const authorizationUrl = new URL(rawUrl);
+    openedUrls.push(authorizationUrl);
+    const callbackUrl = new URL(authorizationUrl.searchParams.get('callback_url') ?? '');
+    callbackUrl.searchParams.set('code', code);
+    callbackUrl.searchParams.set('state', authorizationUrl.searchParams.get('state') ?? '');
+    expect((await fetch(callbackUrl)).ok).toBe(true);
+  });
+  return openedUrls;
 }
 
-function documentResponse(url: string, status = 200): Response {
-  return {
-    request: () => ({ resourceType: () => 'document' }),
-    url: () => url,
-    status: () => status,
-  } as unknown as Response;
+function logInWithSystemBrowser() {
+  return OPENROUTER.getSession('Latchkey').login(
+    new EncryptedStorage(TEST_ENCRYPTION_KEY),
+    {},
+    undefined,
+    { systemBrowser: true }
+  );
 }
 
-/** isLoginComplete is protected, and the login wait is its only caller. */
-function loginComplete(session: OpenrouterSession): boolean {
-  return (session as unknown as { isLoginComplete(): boolean }).isLoginComplete();
+function sha256Base64Url(value: string): string {
+  return createHash('sha256').update(value).digest('base64url');
 }
 
-async function seenOnPage(
-  session: OpenrouterSession,
-  pageUrl: string,
-  cookies: readonly Cookie[] = []
-): Promise<boolean> {
-  await session.whileWaitingForLogin(pageAt(pageUrl, cookies));
-  return loginComplete(session);
-}
-
-describe('openrouter login noticed from the page and its cookies', () => {
-  // The live behaviour: sign-in lands on the marketing root with a session.
-  it('completes on the marketing root once the session cookie is there', async () => {
-    await expect(seenOnPage(startLogin(), ROOT_URL, [SESSION_COOKIE])).resolves.toBe(true);
-  });
-
-  // ...which is also the page a signed-out visitor gets, so the cookie decides.
-  it('stays incomplete on the marketing root without a session cookie', async () => {
-    await expect(seenOnPage(startLogin(), ROOT_URL)).resolves.toBe(false);
-  });
-
-  it('completes once the page is on the activity dashboard', async () => {
-    await expect(seenOnPage(startLogin(), ACTIVITY_URL, [SESSION_COOKIE])).resolves.toBe(true);
-  });
-
-  it('completes once the page is on a workspace keys page', async () => {
-    await expect(seenOnPage(startLogin(), KEYS_URL, [SESSION_COOKIE])).resolves.toBe(true);
-  });
-
-  // Clerk also writes a suffixed copy of its cookies; either one will do.
-  it('accepts a suffixed session cookie', async () => {
-    await expect(
-      seenOnPage(startLogin(), ROOT_URL, [
-        { name: '__session_NO6jtgZM', value: 'a-jwt', domain: 'openrouter.ai' },
-      ])
-    ).resolves.toBe(true);
-  });
-
-  it('stays incomplete while the page is on the sign-in page', async () => {
-    await expect(seenOnPage(startLogin(), SIGN_IN_URL)).resolves.toBe(false);
-  });
-
-  // An expired session bounces the browser to the sign-in page. The cookie is
-  // still in the jar, and it does not mean the login is usable.
-  it('stays incomplete on the sign-in page even with a session cookie', async () => {
-    await expect(seenOnPage(startLogin(), SIGN_IN_URL, [SESSION_COOKIE])).resolves.toBe(false);
-  });
-
-  it('stays incomplete on an SSO hop on the same host', async () => {
-    await expect(
-      seenOnPage(startLogin(), 'https://openrouter.ai/sso/start?x=1', [SESSION_COOKIE])
-    ).resolves.toBe(false);
-  });
-
-  // While the sign-in runs on another host, a cookie left over from earlier is
-  // not evidence that this login has finished.
-  it('stays incomplete while the page is on the identity provider', async () => {
-    await expect(
-      seenOnPage(startLogin(), 'https://accounts.google.com/v3/signin/challenge/pwd', [
-        SESSION_COOKIE,
-      ])
-    ).resolves.toBe(false);
-  });
-
-  it('ignores a session cookie that belongs to another site', async () => {
-    await expect(
-      seenOnPage(startLogin(), ROOT_URL, [
-        { name: '__session', value: 'a-jwt', domain: 'example.com' },
-      ])
-    ).resolves.toBe(false);
-  });
-
-  it('ignores an emptied session cookie', async () => {
-    await expect(
-      seenOnPage(startLogin(), ROOT_URL, [
-        { name: '__session', value: '', domain: 'openrouter.ai' },
-      ])
-    ).resolves.toBe(false);
-  });
-
-  it('stays incomplete when the page URL cannot be parsed', async () => {
-    await expect(seenOnPage(startLogin(), 'not a url', [SESSION_COOKIE])).resolves.toBe(false);
-  });
-
-  it('notices the sign-in once and then keeps it', async () => {
-    const session = startLogin();
-    await session.whileWaitingForLogin(pageAt(ROOT_URL, [SESSION_COOKIE]));
-    await session.whileWaitingForLogin(pageAt(SIGN_IN_URL));
-    expect(loginComplete(session)).toBe(true);
+describe('OpenRouter URL matching', () => {
+  it('matches the API and not the dashboard', () => {
+    expect(BUILTIN_SERVICE_REGISTRY.getByUrl('https://openrouter.ai/api/v1/models')).toBe(
+      OPENROUTER
+    );
+    expect(BUILTIN_SERVICE_REGISTRY.getByUrl('https://openrouter.ai/keys')).toBeNull();
   });
 });
 
-describe('openrouter login noticed from a document response', () => {
-  it('completes from a document response for a dashboard page', () => {
-    const session = startLogin();
-    session.onResponse(documentResponse(KEYS_URL));
-    expect(loginComplete(session)).toBe(true);
+describe('the OpenRouter authorization URL', () => {
+  const url = new URL(
+    buildOpenrouterAuthorizationUrl({
+      callbackUrl: 'http://localhost:4321/callback',
+      codeChallenge: 'the-challenge',
+      keyLabel: 'Latchkey-12-10-ab',
+      state: 'the-state',
+    })
+  );
+
+  it("points at OpenRouter's authorization page", () => {
+    expect(`${url.origin}${url.pathname}`).toBe('https://openrouter.ai/auth');
   });
 
-  it('stays incomplete for a document response on the sign-in page', () => {
-    const session = startLogin();
-    session.onResponse(documentResponse(SIGN_IN_URL));
-    expect(loginComplete(session)).toBe(false);
+  it('carries the PKCE challenge, the callback and the state', () => {
+    expect(url.searchParams.get('callback_url')).toBe('http://localhost:4321/callback');
+    expect(url.searchParams.get('code_challenge')).toBe('the-challenge');
+    expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(url.searchParams.get('state')).toBe('the-state');
   });
 
-  // The marketing root is served to signed-out visitors too.
-  it('stays incomplete for a document response on the marketing root', () => {
-    const session = startLogin();
-    session.onResponse(documentResponse(ROOT_URL));
-    expect(loginComplete(session)).toBe(false);
+  it('asks for a labelled key that does not expire', () => {
+    expect(url.searchParams.get('key_label')).toBe('Latchkey-12-10-ab');
+    expect(url.searchParams.get('expiration')).toBe('never');
   });
 
-  it('stays incomplete for a failed document response', () => {
-    const session = startLogin();
-    session.onResponse(documentResponse(ACTIVITY_URL, 500));
-    expect(loginComplete(session)).toBe(false);
-  });
-
-  it('stays incomplete for a subresource response', () => {
-    const session = startLogin();
-    session.onResponse({
-      request: () => ({ resourceType: () => 'fetch' }),
-      url: () => 'https://openrouter.ai/api/v1/models',
-      status: () => 200,
-    } as unknown as Response);
-    expect(loginComplete(session)).toBe(false);
+  it('leaves the credit limit to the user', () => {
+    expect(url.searchParams.has('limit')).toBe(false);
   });
 });
 
-describe('picking the key out of the create response', () => {
-  const FULL_KEY = `sk-or-v1-${'a1b2c3d4'.repeat(8)}`;
-
-  it('takes the whole key when the body also holds a short preview of it', () => {
-    const body = JSON.stringify({ data: { key: FULL_KEY, key_preview: 'sk-or-v1-a1b' } });
-    expect(keyFromCreateResponseBody(body)).toBe(FULL_KEY);
+describe('OpenRouter browser login', () => {
+  it('needs no preparation', () => {
+    const session = OPENROUTER.getSession('Latchkey');
+    expect((session as { prepare?: unknown }).prepare).toBeUndefined();
   });
 
-  it('takes the whole key when the preview comes first', () => {
-    const body = `{"preview":"sk-or-v1-a1b","key":"${FULL_KEY}"}`;
-    expect(keyFromCreateResponseBody(body)).toBe(FULL_KEY);
+  it('stores the key OpenRouter issues for the authorization code', async () => {
+    const openedUrls = stubBrowserAuthorizingWithCode('the-code');
+    const exchanges = stubKeyExchange(JSON.stringify({ key: API_KEY }));
+
+    const result = await logInWithSystemBrowser();
+
+    expect(result.credentials).toBeInstanceOf(AuthorizationBearer);
+    expect((result.credentials as AuthorizationBearer).token).toBe(API_KEY);
+    expect(result.account).toBe(DEFAULT_ACCOUNT);
+
+    expect(openedUrls).toHaveLength(1);
+    expect(openedUrls[0]?.searchParams.get('key_label')).toMatch(/^Latchkey-/);
+    expect(openedUrls[0]?.searchParams.get('callback_url')).toMatch(
+      /^http:\/\/localhost:\d+\/callback$/
+    );
+
+    expect(exchanges).toHaveLength(1);
+    expect(exchanges[0]?.url).toBe('https://openrouter.ai/api/v1/auth/keys');
+    expect(exchanges[0]?.body.code).toBe('the-code');
+    expect(exchanges[0]?.body.code_challenge_method).toBe('S256');
   });
 
-  it('does not settle for a fragment', () => {
-    expect(keyFromCreateResponseBody('{"preview":"sk-or-v1-a1b"}')).toBeNull();
+  it('proves the code with the verifier behind the challenge it sent', async () => {
+    const openedUrls = stubBrowserAuthorizingWithCode('the-code');
+    const exchanges = stubKeyExchange(JSON.stringify({ key: API_KEY }));
+
+    await logInWithSystemBrowser();
+
+    const verifier = exchanges[0]?.body.code_verifier;
+    expect(typeof verifier).toBe('string');
+    expect(sha256Base64Url(verifier as string)).toBe(
+      openedUrls[0]?.searchParams.get('code_challenge')
+    );
   });
 
-  it('reports nothing for a body without a key', () => {
-    expect(keyFromCreateResponseBody('{"ok":true}')).toBeNull();
+  it('reports the reason OpenRouter gives for refusing the code', async () => {
+    stubBrowserAuthorizingWithCode('stale-code');
+    // What OpenRouter answers for a code it does not accept.
+    stubKeyExchange(JSON.stringify({ error: { message: 'Invalid code', code: 400 } }));
+
+    const login = logInWithSystemBrowser();
+
+    await expect(login).rejects.toThrow(OpenrouterKeyExchangeError);
+    await expect(login).rejects.toThrow('Invalid code');
+  });
+
+  it.each([
+    ['<html>Bad gateway</html>', 'unexpected response'],
+    ['', 'empty response'],
+  ])('reports a response without a key as a failed login: %j', async (body, reason) => {
+    stubBrowserAuthorizingWithCode('the-code');
+    stubKeyExchange(body);
+
+    const login = logInWithSystemBrowser();
+
+    await expect(login).rejects.toThrow(OpenrouterKeyExchangeError);
+    await expect(login).rejects.toThrow(reason);
+  });
+
+  it('reports an error body without a message as a failed login', async () => {
+    stubBrowserAuthorizingWithCode('the-code');
+    stubKeyExchange(JSON.stringify({ error: null }));
+
+    await expect(logInWithSystemBrowser()).rejects.toThrow(OpenrouterKeyExchangeError);
+  });
+
+  it('ignores a callback without the state it sent', async () => {
+    const forgedCallbackStatuses: number[] = [];
+    vi.spyOn(systemBrowser, 'openInSystemBrowser').mockImplementation(async (rawUrl: string) => {
+      const authorizationUrl = new URL(rawUrl);
+      const callbackUrl = new URL(authorizationUrl.searchParams.get('callback_url') ?? '');
+      callbackUrl.searchParams.set('code', 'forged-code');
+      forgedCallbackStatuses.push((await fetch(callbackUrl)).status);
+      callbackUrl.searchParams.set('code', 'the-code');
+      callbackUrl.searchParams.set('state', authorizationUrl.searchParams.get('state') ?? '');
+      await fetch(callbackUrl);
+    });
+    const exchanges = stubKeyExchange(JSON.stringify({ key: API_KEY }));
+
+    await logInWithSystemBrowser();
+
+    expect(forgedCallbackStatuses).toEqual([400]);
+    expect(exchanges.map((exchange) => exchange.body.code)).toEqual(['the-code']);
+  });
+
+  it('reports a request that never reached OpenRouter as a failed login', async () => {
+    stubBrowserAuthorizingWithCode('the-code');
+    stubKeyExchange('', 7, 'curl: (7) Failed to connect to openrouter.ai port 443\n');
+
+    await expect(logInWithSystemBrowser()).rejects.toThrow(
+      'curl exit code 7): curl: (7) Failed to connect to openrouter.ai port 443'
+    );
   });
 });
