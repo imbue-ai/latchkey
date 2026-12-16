@@ -19,6 +19,7 @@ import {
   prepareCurlInvocation,
   RequestNotPermittedError,
   UrlExtractionFailedError,
+  RequestBodyNotAllowedError,
 } from '../curlInjection.js';
 import type { EncryptedStorage } from '../encryptedStorage.js';
 import { PermissionCheckError } from '../permissions.js';
@@ -163,6 +164,7 @@ const KNOWN_ERROR_CLASSES: readonly (abstract new (...args: never[]) => Error)[]
   PrepareInputInvalidError,
   PermissionsOverrideFileMissingError,
   UrlExtractionFailedError,
+  RequestBodyNotAllowedError,
   NoServiceForUrlError,
   NoCredentialsForServiceError,
   CredentialsExpiredError,

@@ -2567,6 +2567,16 @@ describe('CLI commands with dependency injection', () => {
       expect(capturedArgs).toContain('X-API-Key: secret');
     });
 
+    it('should reject a GET request with a body', async () => {
+      const deps = createMockDependencies();
+
+      await runCommand(['curl', '-XGET', 'https://slack.com/api/test', '-d', 'hola'], deps);
+
+      expect(exitCode).toBe(1);
+      expect(errorLogs[0]).toBe('Error: A GET request cannot have a body.');
+      expect(capturedArgs).toEqual([]);
+    });
+
     it('should reject request when permission check denies it', async () => {
       const storePath = join(tempDir, 'credentials.json');
       writeSecureFile(
@@ -4124,6 +4134,19 @@ describe('CLI commands with dependency injection', () => {
         credentialsInjected: true,
         service: 'slack',
       });
+    });
+
+    it('rejects a GET request with a body before contacting the gateway', async () => {
+      const fetchMock = makeFetchMock(new Response('', { status: 200 }));
+      const deps = createMockDependencies({
+        config: createMockConfig({ gatewayUrl: GATEWAY_URL }),
+      });
+
+      await runCommand(['curl', '-XGET', 'https://slack.com/api/test', '-d', 'hola'], deps);
+
+      expect(exitCode).toBe(1);
+      expect(errorLogs[0]).toBe('Error: A GET request cannot have a body.');
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it('exits with the permission-denied code when the gateway denies a dry run', async () => {

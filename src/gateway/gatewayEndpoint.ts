@@ -22,6 +22,7 @@ import {
   NoCredentialsForServiceError,
   NoServiceForUrlError,
   prepareCurlInvocation,
+  RequestBodyNotAllowedError,
   RequestNotPermittedError,
   UrlExtractionFailedError,
 } from '../curlInjection.js';
@@ -574,6 +575,7 @@ export async function handleGatewayRequest(
     }
     if (
       error instanceof UrlExtractionFailedError ||
+      error instanceof RequestBodyNotAllowedError ||
       error instanceof NoServiceForUrlError ||
       error instanceof NoCredentialsForServiceError ||
       error instanceof CredentialsExpiredError ||

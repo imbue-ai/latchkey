@@ -39,9 +39,9 @@ const DEFAULT_RECORDING_NAME = 'login_session.json';
 // Do not test services that require special followup steps: their credential is
 // minted by an interactive browser action (a BrowserFollowupServiceSession) and
 // is not present in the recorded login network traffic, so replaying a recording
-// cannot reconstruct it. ngrok, huggingface, openrouter and tailscale are such
-// services -- their token is created and read from a one-time reveal dialog,
-// exactly like linear.
+// cannot reconstruct it. ngrok, huggingface and tailscale are such services --
+// their token is created and read from a one-time reveal dialog, exactly like
+// linear. openrouter's key comes from a code exchange outside the browser.
 // NOTE: todoist is also a BrowserFollowupServiceSession and arguably belongs here
 // too; it predates this list and is left as-is to keep this change scoped.
 const BLACKLIST = new Set([

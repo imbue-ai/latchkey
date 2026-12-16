@@ -15,7 +15,7 @@
 import type { ApiCredentials } from './apiCredentials/base.js';
 import type { ApiCredentialStore } from './apiCredentials/store.js';
 import { maybeRefreshCredentials } from './apiCredentials/utils.js';
-import { CurlParseError, extractUrlFromCurlArguments } from './curl.js';
+import { CurlBodyNotAllowedError, CurlParseError, extractUrlFromCurlArguments } from './curl.js';
 import { parseCurlArgs } from '@imbue-ai/detent';
 import { ErrorMessages } from './errorMessages.js';
 import type { PermissionCheckMetadata } from './permissions.js';
@@ -38,6 +38,13 @@ export class UrlExtractionFailedError extends Error {
         : `${ErrorMessages.couldNotExtractUrlBrief} ${detail}`
     );
     this.name = 'UrlExtractionFailedError';
+  }
+}
+
+export class RequestBodyNotAllowedError extends Error {
+  constructor(cause: CurlBodyNotAllowedError) {
+    super(`Error: ${cause.message}.`);
+    this.name = 'RequestBodyNotAllowedError';
   }
 }
 
@@ -70,6 +77,8 @@ export class CredentialsExpiredError extends Error {
     this.serviceName = serviceName;
   }
 }
+
+const METHODS_WITHOUT_BODY: ReadonlySet<string> = new Set(['GET', 'HEAD']);
 
 export interface PermissionCheckDependencies {
   readonly checkPermission: (
@@ -109,7 +118,8 @@ export interface CurlInjectionDependencies extends PermissionCheckDependencies {
  * Turn curl arguments into the `Request` the permission check inspects. A parse
  * failure means the curl invocation is malformed, which is reported as a
  * URL-extraction failure (the same category as failing to extract the URL), not
- * as a permission-check failure.
+ * as a permission-check failure. A GET or HEAD request with a body is refused
+ * outright: a `Request` cannot represent it, so it could not be checked.
  */
 function buildPermissionCheckRequest(
   curlArguments: readonly string[],
@@ -119,6 +129,9 @@ function buildPermissionCheckRequest(
   try {
     parsedRequest = parseCurlArgs(curlArguments);
   } catch (error) {
+    if (error instanceof CurlBodyNotAllowedError) {
+      throw new RequestBodyNotAllowedError(error);
+    }
     if (error instanceof CurlParseError) {
       throw new UrlExtractionFailedError(error.message);
     }
@@ -127,6 +140,9 @@ function buildPermissionCheckRequest(
   // When the real body was supplied out-of-band, rebuild the request so the
   // permission check sees the actual payload, which the arguments do not carry.
   if (outOfBandRequestBody !== undefined && outOfBandRequestBody !== null) {
+    if (METHODS_WITHOUT_BODY.has(parsedRequest.method)) {
+      throw new RequestBodyNotAllowedError(new CurlBodyNotAllowedError(parsedRequest.method));
+    }
     // Handed over as a stream because a `Request` copies a buffer it is given
     // as the body, even if no check ever reads it; a stream hands the same
     // bytes to whoever does.

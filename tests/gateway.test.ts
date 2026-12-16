@@ -829,6 +829,38 @@ describe('gateway server', () => {
       expect(body.error).toContain('Could not extract URL');
     });
 
+    it('should return 400 for a GET request with a body', async () => {
+      gateway = await createTestGateway();
+
+      // The Fetch API refuses to send a body with GET, so use a raw request.
+      const { status, body } = await new Promise<{ status: number; body: string }>(
+        (resolve, reject) => {
+          const request = http.request(
+            `${getHost()}/gateway/https://slack.com/api/test`,
+            { method: 'GET', headers: { 'Content-Length': '4' } },
+            (response) => {
+              const chunks: Buffer[] = [];
+              response.on('data', (chunk: Buffer) => chunks.push(chunk));
+              response.on('end', () => {
+                resolve({
+                  status: response.statusCode ?? 0,
+                  body: Buffer.concat(chunks).toString(),
+                });
+              });
+            }
+          );
+          request.on('error', reject);
+          request.end('hola');
+        }
+      );
+
+      expect(status).toBe(400);
+      expect((JSON.parse(body) as { error: string }).error).toBe(
+        'Error: A GET request cannot have a body.'
+      );
+      expect(capturedCurlArgs).toEqual([]);
+    });
+
     it('should return 403 for permission denied', async () => {
       mockPermissionResult = false;
       gateway = await createTestGateway();
