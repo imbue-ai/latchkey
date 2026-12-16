@@ -19,6 +19,8 @@ import { resetAsyncSubprocessRunner, setAsyncSubprocessRunner } from '../src/cur
 import { RegisteredService } from '../src/services/core/registered.js';
 import { AWS } from '../src/services/aws.js';
 import { CALENDLY } from '../src/services/calendly.js';
+import { BUFFER_MCP } from '../src/services/buffer-mcp.js';
+import { FIREFLIES_MCP } from '../src/services/fireflies-mcp.js';
 import { DISCORD } from '../src/services/discord.js';
 import { DROPBOX } from '../src/services/dropbox.js';
 import { FIGMA } from '../src/services/figma.js';
@@ -33,6 +35,7 @@ import { SENTRY } from '../src/services/sentry.js';
 import { SLACK } from '../src/services/slack.js';
 import { STRIPE } from '../src/services/stripe.js';
 import { TELEGRAM } from '../src/services/telegram.js';
+import { TYPEFORM_MCP } from '../src/services/typeform-mcp.js';
 import { WORDPRESS_COM_MCP } from '../src/services/wordpress-com-mcp.js';
 import { ZOOM } from '../src/services/zoom.js';
 
@@ -368,5 +371,62 @@ describe('wordpress-com-mcp account determination via OpenID userinfo', () => {
   it('leaves the account undetermined when userinfo has no e-mail', async () => {
     mockCurlOutput('{"error":"invalid_token","error_description":"The access token is invalid."}');
     expect(await WORDPRESS_COM_MCP.getAccount(BEARER)).toBeNull();
+  });
+});
+
+function mcpToolResult(...texts: readonly string[]): string {
+  return JSON.stringify({
+    jsonrpc: '2.0',
+    id: 1,
+    result: { content: texts.map((text) => ({ type: 'text', text })) },
+  });
+}
+
+describe('buffer-mcp account determination via the get_account MCP tool', () => {
+  it('uses the e-mail of the signed-in account', async () => {
+    mockCurlOutput(
+      mcpToolResult(
+        '{"accountId":"1","email":"jane@example.com","organizations":[{"ownerEmail":"owner@example.com"}]}',
+        '{"rateLimit":[{"remaining":149,"resetSeconds":900}]}'
+      )
+    );
+    expect(await BUFFER_MCP.getAccount(BEARER)).toBe('jane@example.com');
+  });
+
+  it('leaves the account undetermined when the tool call fails', async () => {
+    mockCurlOutput('{"error":"Authorization header is required","httpCode":401}');
+    expect(await BUFFER_MCP.getAccount(BEARER)).toBeNull();
+  });
+});
+
+describe('fireflies-mcp account determination via the fireflies_get_user MCP tool', () => {
+  it('uses the e-mail line of the plain-text result', async () => {
+    mockCurlOutput(
+      mcpToolResult('User Id: 1\nEmail: jane@example.com\nName: Jane Doe\nIs Admin: true')
+    );
+    expect(await FIREFLIES_MCP.getAccount(BEARER)).toBe('jane@example.com');
+  });
+
+  it('leaves the account undetermined when the result has no e-mail line', async () => {
+    mockCurlOutput(mcpToolResult('User Id: 1\nName: Jane Doe'));
+    expect(await FIREFLIES_MCP.getAccount(BEARER)).toBeNull();
+  });
+});
+
+describe('typeform-mcp account determination via the REST API', () => {
+  it('uses the e-mail from /me', async () => {
+    let observedArguments: readonly string[] = [];
+    setAsyncSubprocessRunner((args) => {
+      observedArguments = args;
+      const body = '{"user_id":"1","email":"jane@example.com","alias":"Jane Doe","language":"en"}';
+      return Promise.resolve({ returncode: 0, stdout: Buffer.from(body), stderr: '' });
+    });
+    expect(await TYPEFORM_MCP.getAccount(BEARER)).toBe('jane@example.com');
+    expect(observedArguments).toContain('https://api.typeform.com/me');
+  });
+
+  it('leaves the account undetermined when /me refuses the token', async () => {
+    mockCurlOutput('{"code":"AUTHENTICATION_FAILED","description":"Authentication failed"}');
+    expect(await TYPEFORM_MCP.getAccount(BEARER)).toBeNull();
   });
 });
