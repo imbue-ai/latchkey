@@ -24,7 +24,6 @@ export class WordPressComMcp extends RemoteMcpService {
       scopes: ['auth', 'openid', 'email'],
       info:
         'https://wordpress.com/support/mcp/mcp-server/ (overview). ' +
-        'https://wordpress.com/support/mcp/connect-custom-mcp-client/ (requests and headers). ' +
         'https://wordpress.com/support/mcp/tools-reference/ (tools and abilities). ' +
         'https://wordpress.com/support/mcp/ (per-account and per-site tool toggles). ' +
         'The server keeps a session: send the `Mcp-Session-Id` header that the `initialize` response returns with every later request. ' +

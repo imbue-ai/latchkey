@@ -44,9 +44,7 @@ export class SuperhumanDocsMcp extends RemoteMcpService {
       info:
         'https://coda.io/resources/mcp/tools-and-endpoints (tool catalog: names, key parameters). ' +
         'https://help.superhuman.com/hc/en-us/articles/46210076980365 (connection guide, plan limits). ' +
-        'Discover the tools with a `tools/list` JSON-RPC call. ' +
-        'Calls that act on one document are answered with a 307 redirect to https://docs.superhuman.com/apis/mcp/docs/<docId>: repeat the request at that URL. ' +
-        'The user picks full or limited access to docs, folders and workspaces when approving the sign-in.',
+        'Discover the tools with a `tools/list` JSON-RPC call.',
     });
   }
 

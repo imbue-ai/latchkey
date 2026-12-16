@@ -28,7 +28,6 @@ export class FirefliesMcp extends RemoteMcpService {
       },
       scopes: ['profile', 'email', 'meetings.upload', 'askfred.read', 'askfred.write'],
       info:
-        'https://docs.fireflies.ai/getting-started/mcp-configuration (server setup). ' +
         'https://docs.fireflies.ai/mcp-tools/overview (tool catalog; the tools on offer vary by plan). ' +
         'Tool input schemas: discover them with a `tools/list` JSON-RPC call to the MCP endpoint.',
     });

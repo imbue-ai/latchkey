@@ -19,7 +19,6 @@ export const ZAPIER_MCP = new RemoteMcpService({
   scopes: ['openid', 'profile', 'email'],
   info:
     'https://docs.zapier.com/mcp/home. ' +
-    "Zapier sets the server up during sign-in from the apps already connected to the user's Zapier account. " +
     'App actions are not tools of their own: find and enable them with `discover_zapier_actions` and `enable_zapier_action`, ' +
     'then run them with `execute_zapier_read_action` or `execute_zapier_write_action`.',
 });
