@@ -499,13 +499,15 @@ export class RemoteMcpSession extends ServiceSession {
     const { registrationEndpoint } = this.connection.oauth;
     if (oldCredentials instanceof OAuthCredentials && oldCredentials.clientId) {
       const isDynamicallyRegistered = oldCredentials.isClientDynamicallyRegistered === true;
+      // Credentials only ever hold a redirect URI that was prepared; the
+      // loopback one a login falls back to is not stored.
+      const hasPreparedRedirectUri = oldCredentials.redirectUri !== undefined;
       // Without a prepared redirect URI, a login listens on a local port and
       // registers its client for that port. Each login gets a new port, and
       // some servers (e.g. Buildkite) refuse a client on another port. So a
       // client that an earlier login registered for its port is replaced. A
       // prepared client is the user's choice and is never replaced.
-      const isRegisteredForAnotherPort =
-        isDynamicallyRegistered && oldCredentials.redirectUri === undefined;
+      const isRegisteredForAnotherPort = isDynamicallyRegistered && !hasPreparedRedirectUri;
       if (!isRegisteredForAnotherPort || registrationEndpoint === undefined) {
         return {
           client: {
