@@ -402,6 +402,11 @@ export function parseClientRegistrationResponse(
   );
 }
 
+interface ResolvedClient {
+  readonly client: ClientRegistrationResponse;
+  readonly isDynamicallyRegistered: boolean;
+}
+
 async function registerClient(
   registrationEndpoint: string,
   redirectUri: string,
@@ -483,23 +488,32 @@ export class RemoteMcpSession extends ServiceSession {
   override readonly supportsSystemBrowser = true;
 
   /**
-   * The client to log in with: a prepared one, the one an earlier login used
-   * when it still fits this login's redirect URI, or a newly registered one.
+   * The client to log in with: a prepared one, the one an earlier login
+   * registered when it still fits this login's redirect URI, or a newly
+   * registered one.
    */
   private async resolveClient(
     oldCredentials: ApiCredentials | undefined,
     redirectUri: string
-  ): Promise<ClientRegistrationResponse> {
+  ): Promise<ResolvedClient> {
     const { registrationEndpoint } = this.connection.oauth;
     if (oldCredentials instanceof OAuthCredentials && oldCredentials.clientId) {
+      const isDynamicallyRegistered = oldCredentials.isClientDynamicallyRegistered === true;
       // Without a prepared redirect URI, a login listens on a local port and
       // registers its client for that port. Each login gets a new port, and
-      // some servers (e.g. Buildkite) refuse a client on another port. So the
-      // client of an earlier login (its credentials hold a token) is replaced.
+      // some servers (e.g. Buildkite) refuse a client on another port. So a
+      // client that an earlier login registered for its port is replaced. A
+      // prepared client is the user's choice and is never replaced.
       const isRegisteredForAnotherPort =
-        oldCredentials.accessToken !== undefined && oldCredentials.redirectUri === undefined;
+        isDynamicallyRegistered && oldCredentials.redirectUri === undefined;
       if (!isRegisteredForAnotherPort || registrationEndpoint === undefined) {
-        return { client_id: oldCredentials.clientId, client_secret: oldCredentials.clientSecret };
+        return {
+          client: {
+            client_id: oldCredentials.clientId,
+            client_secret: oldCredentials.clientSecret,
+          },
+          isDynamicallyRegistered,
+        };
       }
     }
     if (registrationEndpoint === undefined) {
@@ -509,7 +523,7 @@ export class RemoteMcpSession extends ServiceSession {
           `${this.service.name} '{"clientId": "<client id or metadata document URL>"}'`
       );
     }
-    return registerClient(
+    const client = await registerClient(
       registrationEndpoint,
       redirectUri,
       // Just the app name: `client_name` is a display label (RFC 7591
@@ -518,6 +532,7 @@ export class RemoteMcpSession extends ServiceSession {
       this.appNamePrefix,
       this.connection.scopes ?? []
     );
+    return { client, isDynamicallyRegistered: true };
   }
 
   override async login(
@@ -540,7 +555,10 @@ export class RemoteMcpSession extends ServiceSession {
       const redirectUriOverride = readRedirectUriOverride(oldCredentials);
       const redirectUri = redirectUriOverride ?? buildLoopbackRedirectUri(port);
 
-      const client = await this.resolveClient(oldCredentials, redirectUri);
+      const { client, isDynamicallyRegistered } = await this.resolveClient(
+        oldCredentials,
+        redirectUri
+      );
       const clientId = client.client_id;
 
       const codeVerifier = generateCodeVerifier();
@@ -579,7 +597,8 @@ export class RemoteMcpSession extends ServiceSession {
         redirectUriOverride,
         resolveGrantedScopes(scopes ?? [], tokens.scope),
         undefined,
-        readStatePayload(oldCredentials)
+        readStatePayload(oldCredentials),
+        isDynamicallyRegistered
       );
 
       return {
@@ -688,7 +707,8 @@ export async function refreshRemoteMcpCredentials(
     apiCredentials.redirectUri,
     apiCredentials.scopes,
     apiCredentials.tokenExchangeParameters,
-    apiCredentials.statePayload
+    apiCredentials.statePayload,
+    apiCredentials.isClientDynamicallyRegistered
   );
 }
 

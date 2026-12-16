@@ -229,6 +229,7 @@ export const OAuthCredentialsSchema = z.object({
   scopes: z.array(z.string()).readonly().optional(),
   tokenExchangeParameters: z.record(z.string(), z.string()).readonly().optional(),
   statePayload: z.string().optional(),
+  isClientDynamicallyRegistered: z.boolean().optional(),
 });
 
 export type OAuthCredentialsData = z.infer<typeof OAuthCredentialsSchema>;
@@ -276,11 +277,18 @@ export class OAuthCredentials implements ApiCredentials {
    * where in the state it ends up.
    */
   readonly statePayload?: string;
+  /**
+   * Whether a login registered the client itself (RFC 7591), as opposed to
+   * the client having been set via `latchkey auth prepare`. Only a client that
+   * a login registered is its to replace with a newly registered one.
+   */
+  readonly isClientDynamicallyRegistered?: boolean;
 
   // `redirectUri` trails the token fields, out of its natural place next to
   // the client id and secret, so that existing positional callers — including
   // plugins built against an earlier version — keep working. `scopes`,
-  // `tokenExchangeParameters` and `statePayload` come last for the same reason.
+  // `tokenExchangeParameters`, `statePayload` and `isClientDynamicallyRegistered`
+  // come last for the same reason.
   constructor(
     clientId: string,
     clientSecret: string,
@@ -291,7 +299,8 @@ export class OAuthCredentials implements ApiCredentials {
     redirectUri?: string,
     scopes?: readonly string[],
     tokenExchangeParameters?: Readonly<Record<string, string>>,
-    statePayload?: string
+    statePayload?: string,
+    isClientDynamicallyRegistered?: boolean
   ) {
     this.clientId = clientId;
     this.clientSecret = clientSecret;
@@ -303,6 +312,7 @@ export class OAuthCredentials implements ApiCredentials {
     this.scopes = scopes;
     this.tokenExchangeParameters = tokenExchangeParameters;
     this.statePayload = statePayload;
+    this.isClientDynamicallyRegistered = isClientDynamicallyRegistered;
   }
 
   /**
@@ -360,6 +370,7 @@ export class OAuthCredentials implements ApiCredentials {
       scopes: this.scopes,
       tokenExchangeParameters: this.tokenExchangeParameters,
       statePayload: this.statePayload,
+      isClientDynamicallyRegistered: this.isClientDynamicallyRegistered,
     };
     return result;
   }
@@ -376,7 +387,8 @@ export class OAuthCredentials implements ApiCredentials {
       parsed.redirectUri,
       parsed.scopes,
       parsed.tokenExchangeParameters,
-      parsed.statePayload
+      parsed.statePayload,
+      parsed.isClientDynamicallyRegistered
     );
   }
 }

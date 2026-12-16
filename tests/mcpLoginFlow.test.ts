@@ -134,12 +134,20 @@ describe('McpLoginFlow', () => {
     });
 
     const refreshed = (await service.refreshCredentials!(
-      new OAuthCredentials('client-1', '', 'stale', 'r1')
+      OAuthCredentials.fromJSON({
+        objectType: 'oauth',
+        clientId: 'client-1',
+        clientSecret: '',
+        accessToken: 'stale',
+        refreshToken: 'r1',
+        isClientDynamicallyRegistered: true,
+      })
     )) as OAuthCredentials;
 
     expect(refreshed.accessToken).toBe('fresh');
     expect(refreshed.refreshToken).toBe('r2');
     expect(refreshed.clientId).toBe('client-1');
+    expect(refreshed.toJSON().isClientDynamicallyRegistered).toBe(true);
     expect(observedArguments[observedArguments.length - 1]).toBe(PARAMS.tokenEndpoint);
     const body = new URLSearchParams(observedArguments[observedArguments.indexOf('-d') + 1]);
     expect(body.get('grant_type')).toBe('refresh_token');
@@ -346,8 +354,26 @@ describe('McpLoginFlow', () => {
     return requests;
   }
 
-  // An earlier login's client is tied to that login's local port, and some
-  // servers refuse it on the new port this login gets.
+  function loggedInCredentials(
+    options: { redirectUri?: string; isClientDynamicallyRegistered?: boolean } = {}
+  ): OAuthCredentials {
+    return new OAuthCredentials(
+      'old-client',
+      'old-secret',
+      'access-1',
+      'refresh-1',
+      undefined,
+      undefined,
+      options.redirectUri,
+      undefined,
+      undefined,
+      undefined,
+      options.isClientDynamicallyRegistered
+    );
+  }
+
+  // The client an earlier login registered is tied to that login's local
+  // port, and some servers refuse it on the new port this login gets.
   it('registers a new client when logging in again on a new loopback port', async () => {
     const service = registerService(new McpLoginFlow(PARAMS));
     const openInBrowser = approveLoginInBrowser();
@@ -356,7 +382,7 @@ describe('McpLoginFlow', () => {
     const result = await service.getSession!('latchkey').login(
       new EncryptedStorage(TEST_ENCRYPTION_KEY),
       {},
-      new OAuthCredentials('old-client', 'old-secret', 'access-1', 'refresh-1'),
+      loggedInCredentials({ isClientDynamicallyRegistered: true }),
       { systemBrowser: true }
     );
 
@@ -376,21 +402,17 @@ describe('McpLoginFlow', () => {
     const credentials = result.credentials as OAuthCredentials;
     expect(credentials.clientId).toBe('new-client');
     expect(credentials.clientSecret).toBe('new-secret');
+    expect(credentials.isClientDynamicallyRegistered).toBe(true);
   });
 
   it.each([
     [
       'the redirect URI is a prepared one',
       new McpLoginFlow(PARAMS),
-      new OAuthCredentials(
-        'old-client',
-        '',
-        'access-1',
-        'refresh-1',
-        undefined,
-        undefined,
-        'https://example.com/oauth-callback'
-      ),
+      loggedInCredentials({
+        redirectUri: 'https://example.com/oauth-callback',
+        isClientDynamicallyRegistered: true,
+      }),
     ],
     [
       'the client was prepared and not yet logged in with',
@@ -398,9 +420,19 @@ describe('McpLoginFlow', () => {
       OAuthCredentials.prepared('old-client', ''),
     ],
     [
+      'the client was prepared and already logged in with',
+      new McpLoginFlow(PARAMS),
+      loggedInCredentials({ isClientDynamicallyRegistered: false }),
+    ],
+    [
+      'the credentials predate the record of who registered the client',
+      new McpLoginFlow(PARAMS),
+      loggedInCredentials(),
+    ],
+    [
       'there is no registration endpoint',
       new McpLoginFlow(PARAMS_WITHOUT_REGISTRATION),
-      new OAuthCredentials('old-client', '', 'access-1', 'refresh-1'),
+      loggedInCredentials({ isClientDynamicallyRegistered: true }),
     ],
   ])('keeps the client when %s', async (_label, flow, oldCredentials) => {
     const openInBrowser = approveLoginInBrowser();
@@ -416,7 +448,11 @@ describe('McpLoginFlow', () => {
     expect(requests.map((request) => request.url)).toEqual([PARAMS.tokenEndpoint]);
     const authorizationUrl = new URL(openInBrowser.mock.calls[0]![0]);
     expect(authorizationUrl.searchParams.get('client_id')).toBe('old-client');
-    expect((result.credentials as OAuthCredentials).clientId).toBe('old-client');
+    const credentials = result.credentials as OAuthCredentials;
+    expect(credentials.clientId).toBe('old-client');
+    expect(credentials.isClientDynamicallyRegistered).toBe(
+      oldCredentials.isClientDynamicallyRegistered === true
+    );
   });
 
   it('leaves the capturing flows without a check, a refresh, or a preparation', () => {
