@@ -33,6 +33,7 @@ import { SENTRY } from '../src/services/sentry.js';
 import { SLACK } from '../src/services/slack.js';
 import { STRIPE } from '../src/services/stripe.js';
 import { TELEGRAM } from '../src/services/telegram.js';
+import { WORDPRESS_COM_MCP } from '../src/services/wordpress-com-mcp.js';
 import { ZOOM } from '../src/services/zoom.js';
 
 const BEARER = new AuthorizationBearer('test-token');
@@ -349,5 +350,23 @@ describe('notion-mcp account determination via the fetch-self MCP tool', () => {
     const prepared = new OAuthCredentials('client-id', '');
     const account = await NOTION_MCP.getAccount(prepared);
     expect(account).toBeNull();
+  });
+});
+
+describe('wordpress-com-mcp account determination via OpenID userinfo', () => {
+  it('uses the e-mail from userinfo', async () => {
+    let observedArguments: readonly string[] = [];
+    setAsyncSubprocessRunner((args) => {
+      observedArguments = args;
+      const body = '{"sub":"1","email":"jane@example.com","email_verified":true}';
+      return Promise.resolve({ returncode: 0, stdout: Buffer.from(body), stderr: '' });
+    });
+    expect(await WORDPRESS_COM_MCP.getAccount(BEARER)).toBe('jane@example.com');
+    expect(observedArguments).toContain('https://public-api.wordpress.com/oauth2-1/userinfo');
+  });
+
+  it('leaves the account undetermined when userinfo has no e-mail', async () => {
+    mockCurlOutput('{"error":"invalid_token","error_description":"The access token is invalid."}');
+    expect(await WORDPRESS_COM_MCP.getAccount(BEARER)).toBeNull();
   });
 });
