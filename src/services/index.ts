@@ -87,6 +87,7 @@ export { BuildkiteMcp, BUILDKITE_MCP } from './buildkite-mcp.js';
 export { CalComMcp, CAL_COM_MCP } from './cal-com-mcp.js';
 export { CANVA_MCP } from './canva-mcp.js';
 export { CloudflareMcp, CLOUDFLARE_MCP } from './cloudflare-mcp.js';
+export { DEPOT_MCP } from './depot-mcp.js';
 export { FATHOM_MCP } from './fathom-mcp.js';
 export { FirefliesMcp, FIREFLIES_MCP } from './fireflies-mcp.js';
 export { GAMMA_MCP } from './gamma-mcp.js';

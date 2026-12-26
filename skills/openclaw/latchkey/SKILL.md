@@ -118,7 +118,7 @@ in the key means "unknown account".
 
 Latchkey currently offers varying levels of support for the following services:
 Airtable, Any.do, Asana, Atlassian, Attio, AWS, beehiiv, Buffer, Buildkite, Cal.com, Calendly,
-Canva, Cloudflare, Coolify, Discord, Dropbox, Fathom, Figma, Fireflies, Gamma, GitHub,
+Canva, Cloudflare, Coolify, Depot, Discord, Dropbox, Fathom, Figma, Fireflies, Gamma, GitHub,
 GitLab, Gmail, Google Analytics, Google Calendar, Google Docs, Google Drive,
 Google Sheets, Granola, Hugging Face, invideo, Linear, Linktree, Mailchimp,
 Neon, Netlify, ngrok, Notion, OpenRouter, Otter.ai, PayPal, Peloton, PostHog,
