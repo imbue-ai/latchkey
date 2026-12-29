@@ -93,6 +93,35 @@ describe('Github.adjustCredentials', () => {
     expect(args).toEqual(['-u', 'x-access-token:ghu_access', 'https://github.com/owner/repo.git']);
   });
 
+  it.each([
+    [['-H', 'Authorization: Bearer ghp_pasted']],
+    [['-H', 'authorization: token ghp_pasted']],
+    [['-HAuthorization: Bearer ghp_pasted']],
+    [['-H', 'Accept: application/vnd.github+json', '-H', 'Authorization: Bearer ghp_pasted']],
+  ])(
+    'converts the token set with %j to basic auth for git operation URLs',
+    async (curlArguments) => {
+      const adjusted = GITHUB.adjustCredentials(
+        new RawCurlCredentials(curlArguments),
+        'https://github.com/owner/repo.git/info/refs?service=git-upload-pack'
+      );
+
+      const args = await adjusted.injectIntoCurlCall(['https://github.com/owner/repo.git']);
+      expect(args).toEqual([
+        '-u',
+        'x-access-token:ghp_pasted',
+        'https://github.com/owner/repo.git',
+      ]);
+    }
+  );
+
+  it('leaves a username and token untouched for git operation URLs', () => {
+    const raw = new RawCurlCredentials(['-u', 'octocat:ghp_pasted']);
+    expect(
+      GITHUB.adjustCredentials(raw, 'https://github.com/owner/repo.git/git-receive-pack')
+    ).toBe(raw);
+  });
+
   it('throws for a prepared GitHub app that was never logged in with', () => {
     expect(() =>
       GITHUB.adjustCredentials(
@@ -102,8 +131,12 @@ describe('Github.adjustCredentials', () => {
     ).toThrow(UnexpectedGithubCredentialsError);
   });
 
-  it('throws when git operation credentials are not bearer credentials', () => {
-    const raw = new RawCurlCredentials(['-H', 'X-Custom: 1']);
+  it.each([
+    [['-H', 'X-Custom: 1']],
+    [['-H', 'Authorization: Bearer one', '-H', 'Authorization: Bearer two']],
+    [['--not-a-curl-option']],
+  ])('throws for git operation URLs when %j holds no usable token', (curlArguments) => {
+    const raw = new RawCurlCredentials(curlArguments);
     expect(() =>
       GITHUB.adjustCredentials(raw, 'https://github.com/owner/repo.git/git-upload-pack')
     ).toThrow(UnexpectedGithubCredentialsError);

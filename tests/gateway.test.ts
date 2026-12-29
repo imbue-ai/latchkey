@@ -30,6 +30,7 @@ import {
 } from '../src/serviceRegistry.js';
 import { Service } from '../src/services/core/base.js';
 import { AWS } from '../src/services/aws.js';
+import { GITHUB } from '../src/services/github.js';
 import { createHash } from 'node:crypto';
 import { createMockService } from './mockService.js';
 
@@ -639,6 +640,41 @@ describe('gateway server', () => {
       expect(response.status).toBe(400);
       const body = (await response.json()) as { error: string };
       expect(body.error).toContain('No credentials found for slack');
+    });
+
+    it('authenticates git operations with a GitHub token that was set by hand', async () => {
+      gateway = await createTestGateway(
+        {
+          github: {
+            objectType: 'rawCurl',
+            curlArguments: ['-H', 'Authorization: Bearer ghp_pasted'],
+          },
+        },
+        { baseServices: [GITHUB], registry: new ServiceRegistry([GITHUB]) }
+      );
+
+      const response = await fetch(
+        '/gateway/https://github.com/owner/repo.git/info/refs?service=git-upload-pack'
+      );
+
+      expect(response.status).toBe(200);
+      expect(capturedCurlArgs).toContain('x-access-token:ghp_pasted');
+      expect(capturedCurlArgs).not.toContain('Authorization: Bearer ghp_pasted');
+    });
+
+    it('should return 400 when the GitHub credentials cannot be used for git operations', async () => {
+      gateway = await createTestGateway(
+        { github: { objectType: 'rawCurl', curlArguments: ['-H', 'X-Custom: 1'] } },
+        { baseServices: [GITHUB], registry: new ServiceRegistry([GITHUB]) }
+      );
+
+      const response = await fetch(
+        '/gateway/https://github.com/owner/repo.git/info/refs?service=git-upload-pack'
+      );
+
+      expect(response.status).toBe(400);
+      const body = (await response.json()) as { error: string };
+      expect(body.error).toContain('cannot be used for repository access');
     });
 
     it('honors the account header by rejecting an account without credentials', async () => {
