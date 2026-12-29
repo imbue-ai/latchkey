@@ -4,12 +4,19 @@
 
 import type { Response, BrowserContext } from 'playwright';
 import { z } from 'zod';
-import { ApiCredentials, AuthorizationBearer, OAuthCredentials } from '../apiCredentials/base.js';
+import {
+  ApiCredentials,
+  ApiCredentialsUsageError,
+  AuthorizationBearer,
+  OAuthCredentials,
+  RawCurlCredentials,
+} from '../apiCredentials/base.js';
 import {
   DEFAULT_ACCOUNT,
   fetchAccountFromEndpoint,
   tryParseJson,
 } from '../apiCredentials/account.js';
+import { CurlParseError, parseCurlArgs } from '../curl.js';
 import type { EncryptedStorage } from '../encryptedStorage.js';
 import {
   buildLoopbackRedirectUri,
@@ -92,7 +99,26 @@ function expiryFromSecondsFromNow(seconds: number | undefined): string | undefin
   return seconds === undefined ? undefined : new Date(Date.now() + seconds * 1000).toISOString();
 }
 
-/** The token to authenticate git operations with, whichever login produced it. */
+const GITHUB_API_USER_URL = 'https://api.github.com/user';
+
+/** GitHub accepts both schemes for its tokens. */
+const TOKEN_AUTHORIZATION_PATTERN = /^(?:bearer|token)\s+(\S+)$/i;
+const BASIC_AUTHORIZATION_PATTERN = /^basic\s/i;
+
+/** The Authorization header that credentials given to `latchkey auth set` make curl send. */
+function readAuthorizationHeader(credentials: RawCurlCredentials): string | undefined {
+  try {
+    const request = parseCurlArgs([...credentials.curlArguments, GITHUB_API_USER_URL]);
+    return request.headers.get('authorization') ?? undefined;
+  } catch (error) {
+    if (error instanceof CurlParseError) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+/** The token to authenticate git operations with, however it was stored. */
 function readGithubToken(apiCredentials: ApiCredentials): string | undefined {
   if (apiCredentials instanceof AuthorizationBearer) {
     return apiCredentials.token;
@@ -100,14 +126,25 @@ function readGithubToken(apiCredentials: ApiCredentials): string | undefined {
   if (apiCredentials instanceof OAuthCredentials) {
     return apiCredentials.accessToken;
   }
+  if (apiCredentials instanceof RawCurlCredentials) {
+    return TOKEN_AUTHORIZATION_PATTERN.exec(readAuthorizationHeader(apiCredentials) ?? '')?.[1];
+  }
   return undefined;
 }
 
-export class UnexpectedGithubCredentialsError extends Error {
+function isBasicAuth(apiCredentials: ApiCredentials): boolean {
+  return (
+    apiCredentials instanceof RawCurlCredentials &&
+    BASIC_AUTHORIZATION_PATTERN.test(readAuthorizationHeader(apiCredentials) ?? '')
+  );
+}
+
+export class UnexpectedGithubCredentialsError extends ApiCredentialsUsageError {
   constructor() {
     super(
-      'Expected GitHub credentials of the "Authorization: Bearer" form, or the tokens of a ' +
-        'login through a GitHub app or OAuth app, for repository access.'
+      'The stored GitHub credentials cannot be used for repository access. Expected a token ' +
+        '(-H "Authorization: Bearer <token>"), a username and a token (-u <username>:<token>), ' +
+        'or a login through a GitHub app or OAuth app.'
     );
     this.name = 'UnexpectedGithubCredentialsError';
   }
@@ -472,14 +509,14 @@ export class Github extends Service {
     'The tokens of a GitHub app only reach the accounts it is installed on ' +
     '(see GET /user/installations).';
 
-  readonly credentialCheckCurlArguments = ['https://api.github.com/user'] as const;
+  readonly credentialCheckCurlArguments = [GITHUB_API_USER_URL] as const;
 
   setCredentialsExample(serviceName: string): string {
     return `latchkey auth set ${serviceName} -H "Authorization: Bearer <token>"`;
   }
 
   override adjustCredentials(apiCredentials: ApiCredentials, url: string): ApiCredentials {
-    if (!GITHUB_GIT_OPERATION_URL_PATTERN.test(url)) {
+    if (!GITHUB_GIT_OPERATION_URL_PATTERN.test(url) || isBasicAuth(apiCredentials)) {
       return apiCredentials;
     }
     const token = readGithubToken(apiCredentials);
